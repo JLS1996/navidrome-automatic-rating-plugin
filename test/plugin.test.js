@@ -204,7 +204,8 @@ test("empty inventories and inaccessible user scopes emit summaries and actionab
 });
 test("an active library scan prevents source processing and rating writes",()=>{
   const h=fixture({scanning:true});const p=h.make({dry_run:false});p.initialize();p.startRun();
-  assert.throws(()=>p.onSchedule({payload:"worker"}),/scanner/);assert.deepEqual(h.writes,[]);
+  assert.equal(p.onSchedule({payload:"worker"}).paused,true);assert.deepEqual(h.writes,[]);
+  assert.equal(h.calls.some(c=>c.request.uri?.startsWith("getAlbum")),false);
   assert.equal(h.schedules.has("automatic-ratings-worker"),true);
 });
 test("each manual switch change runs once across fresh callbacks and scheduler restarts",()=>{
@@ -241,7 +242,7 @@ test("settings reload captures rapid switch changes before any worker tick",()=>
 });
 test("corrupt manual-request state is not interpreted as a new request",()=>{
   const h=fixture();h.storage.set("automatic-ratings:v1:manual",encode("invalid"));
-  assert.throws(()=>h.make({run_now:true}).initialize(),/Invalid manual request state/);
+  h.make({run_now:true}).initialize();assert.equal(h.events("record_reset").length,1);
   assert.equal(h.events("run_started").length,0);assert.deepEqual(h.writes,[]);
 });
 test("daily requests queue work, coalesce with active scans, and cannot cross safety changes",()=>{
@@ -281,7 +282,7 @@ test("parallel worker callbacks cannot process the same cursor and the timer is 
   const h=fixture(),config={run_now:true};let nested=false;
   h.before=(name,request)=>{
     if(!nested&&name==="subsonicapi_call"&&request.uri.startsWith("getAlbum?")){
-      nested=true;assert.equal(h.schedules.has("automatic-ratings-worker"),false);
+      nested=true;assert.equal(h.schedules.has("automatic-ratings-lock"),true);
       assert.deepEqual(h.make(config).onSchedule({payload:"worker"}),{busy:true});
     }
   };
@@ -294,10 +295,11 @@ test("worker timer is rearmed after ordinary host failures",()=>{
   assert.throws(()=>p.onSchedule({payload:"worker"}),/backend unavailable/);
   assert.equal(h.schedules.has("automatic-ratings-worker"),true);
 });
-test("live callbacks can update daily schedules and continuation intervals without duplicate IDs",()=>{
+test("saved settings update the daily schedule and the worker interval",()=>{
   const h=fixture(),config={};const p=h.make(config);p.initialize();
   config.run_time_utc="18:42";config.batch_interval_seconds=15;
-  p.onSchedule({payload:"worker"});assert.equal(h.schedules.get("automatic-ratings-daily").cronExpression,"CRON_TZ=UTC 42 18 * * *");
+  h.schedules.clear();h.make(config).initialize(); // Saving settings reloads the plugin.
+  assert.equal(h.schedules.get("automatic-ratings-daily").cronExpression,"CRON_TZ=UTC 42 18 * * *");
   assert.equal(h.schedules.get("automatic-ratings-worker").cronExpression,"@every 15s");
 });
 test("a lost write response is recovered from a pending intent without another write",()=>{
@@ -362,7 +364,8 @@ test("settings, access, and scanner changes while persisting a write intent defe
     h.after=(name,request)=>{
       if(!changed&&name==="kvstore_set"&&request.key===key&&decode(request.value).pending){changed=true;change(h,config);}
     };
-    h.run(config);assert.equal(changed,true);assert.deepEqual(h.writes,[]);
+    const p=h.make(config);p.initialize();p.startRun();p.onSchedule({payload:"worker"});
+    assert.equal(changed,true);assert.deepEqual(h.writes,[]);
     assert.equal(decode(h.storage.get(key)).pending,null); // No write was attempted.
   }
 });
@@ -449,6 +452,7 @@ test("invalid nested checkpoints are rejected before any resumed target write",(
 
 test("chained batches load one snapshot and serialize only at checkpoints",()=>{
   const h=fixture(),original=JSON.stringify;
+  h.before=(name)=>{if(name==="subsonicapi_call")h.clock+=300;}; // Checkpoints are spaced by time.
   let snapshots=0;
   JSON.stringify=function(value,...args){
     if(value?.version===3&&value.totals&&Array.isArray(value.users))snapshots++;
@@ -457,9 +461,9 @@ test("chained batches load one snapshot and serialize only at checkpoints",()=>{
   try{h.run({batch_size:1});}finally{JSON.stringify=original;}
   const stateCalls=h.calls.filter(c=>c.request.key==="automatic-ratings:v1:scan");
   const checkpoints=stateCalls.filter(c=>c.name==="kvstore_set").length;
-  assert.equal(stateCalls.filter(c=>c.name==="kvstore_get").length,2); // request + callback.
-  assert.ok(snapshots<=checkpoints+1,`${snapshots} full encodings for ${checkpoints} checkpoints`);
-  assert.ok(checkpoints>10);
+  assert.equal(stateCalls.filter(c=>c.name==="kvstore_get").length,h.events("run_progress").length+2); // request + one per callback.
+  assert.ok(snapshots<=checkpoints+h.events("run_progress").length+1,`${snapshots} full encodings for ${checkpoints} checkpoints`);
+  assert.ok(checkpoints>=5);
 });
 test("an unrated user avoids source rechecks while retaining item outcomes and summaries",()=>{
   const h=fixture({users:["example-unrated"]});h.run();

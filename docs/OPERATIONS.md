@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Configuration](CONFIGURATION.md) · [Technical reference](REFERENCE.md)
 
-Manage installation, upgrades, migrations, manual runs, and results. For first-time setup, start with the [README](../README.md#installation).
+Upgrades, migration, manual scans, results, and troubleshooting. For first-time setup, start with the [README](../README.md#install).
 
 ## Verify a download
 
@@ -18,27 +18,26 @@ The result should be `navidrome-automatic-rating-plugin.ndp: OK`.
 
 Grant the intended **users and libraries** in Navidrome's plugin page. Each user's inputs are limited to libraries allowed by both the plugin grant and their own access. Empty grants do not mean unrestricted access.
 
-Save settings or permission changes in Navidrome. The enabled plugin reloads and recreates its schedules automatically; a server restart is not required. This is verified against the official Navidrome 0.64.2 binary using the same API as the settings UI. The earlier blanket restart instruction was incorrect.
+Save settings or permission changes in Navidrome. The enabled plugin reloads and applies them automatically; no server restart is needed.
 
 If a save appears ineffective, check for an `enabled` event or a plugin initialization error in the logs and confirm the plugin is enabled with valid grants.
 
 Changing calculation settings or `dry_run` cancels an active run. Save the new settings and [request another run](#schedule-and-manual-runs). Changing `dry_run` alone does not request a run. You can change settings and flip the scan switch in the same save.
 
-## Validation status
+## Upgrade
 
-**[v0.2.0](https://github.com/JLS1996/navidrome-automatic-rating-plugin/releases/tag/v0.2.0) is the first regular release.** Production use on Navidrome 0.64.2 has verified album/artist writes, configured coverage thresholds, and adoption of matching existing ratings, with song ratings untouched. Automated tests also cover clears, manual overrides, recovery, performing-artist attribution, and repeat runs without rating or timestamp changes.
+1. [Verify the download](#verify-a-download).
+2. Replace the installed package and **keep its current filename**. The download has been named `navidrome-automatic-rating-plugin.ndp` since v0.5.0; older installations usually use `automatic-ratings.ndp`, so rename the download to that. Do not install both: Navidrome treats them as separate plugins with separate storage.
+3. Restart Navidrome.
+4. Open the plugin and **enable it again**. Navidrome turns a plugin off whenever its file changes.
 
-**v0.3.0 adds optional zero weights.** Compiled tests and the isolated Navidrome fixture cover independent exclusions, retaining existing ratings when every rated song is excluded, and clearing genuinely unrated outputs. Existing configurations keep their defaults. Keep plugin storage during upgrades and request a fresh run after applying weight changes.
+Settings, permissions, ownership records, and detected manual overrides are kept. Upgrading from 0.1.x resets a partial scan; request a new one.
 
 ## Migrating from another ratings plugin
 
-Ratings from another plugin start as unmanaged, so **preserve** keeps them. To adopt or regenerate them, choose **replace for the selected output** and run it once with writes enabled. Return to **preserve** afterward if you want later manual edits protected. Adopted ratings continue updating under preserve. Clearing rules also apply during migration; see the [first-run guidance](../README.md#before-you-start) before switching policies.
+Ratings from another plugin start as unmanaged, so **preserve** keeps them. To adopt or regenerate them, choose **replace for the selected output** and run it once with writes enabled. Return to **preserve** afterward if you want later manual edits protected. Adopted ratings continue updating under preserve. Clearing rules also apply during migration; see the [first-scan steps](../README.md#first-scan) before switching policies.
 
-### Ownership and upgrades
-
-**For an existing installation, keep its installed filename/ID and plugin storage.** From v0.5.0, the download is named `navidrome-automatic-rating-plugin.ndp`. Verify its checksum first, then rename the downloaded file to your current installed filename (usually `automatic-ratings.ndp`) and replace that package. Do not install both filenames: Navidrome treats them as separate plugins with separate storage.
-
-The displayed name becomes `navidrome-automatic-rating-plugin` even when the installed filename remains `automatic-ratings.ndp`. Storage keys stay compatible, so ownership records and detected manual overrides are retained. Restart Navidrome after replacing the package. Upgrading from 0.1.0/0.1.1 resets partial scans; request a fresh run.
+### Ownership
 
 Ownership is best-effort: edits to exactly the generated value, or edits away and back between scans, cannot be detected. Dry runs change neither ratings nor ownership records.
 
@@ -46,11 +45,24 @@ Ownership is best-effort: edits to exactly the generated value, or edits away an
 
 Use `run_now` for a one-off request without changing the daily schedule. Set the daily start time with `run_time_utc` in **UTC**; see the [schedule settings](CONFIGURATION.md#schedule).
 
-Flip **Toggle to request a scan** (`run_now`) in either direction and save. Both off → on and on → off request one scan. There is no reset step or server restart. The scan starts on the next worker tick, normally within 10 seconds.
+![The Scan now switch](images/scan-now.png)
 
-The saved position is remembered: saving it unchanged or restarting Navidrome does not repeat a consumed request. On a fresh installation, the default off position requests nothing; an initial on position requests one scan. Upgrades retain the previous consumed position. In v0.4.0, switching an old on position off now requests a scan too.
+Flip **Scan now** (`run_now`) and press **Save**. Each flip requests one scan, in either direction; the position itself means nothing. The scan normally starts within 10 seconds. Navidrome's plugin settings only support form fields, so this cannot be a real button.
 
-Requests during an active run join that run rather than starting another. Saved progress normally resumes after restart; changes to calculation/safety settings or user/library access cancel the partial run. Request a fresh run after such changes. A daily event missed while the server is offline is not automatically made up.
+The saved position is remembered: saving it unchanged or restarting Navidrome does not repeat a request. On a new installation, the default off position requests nothing.
+
+What happens to a run that is already active:
+
+| Event | Result |
+|---|---|
+| Another scan request | Joins the active run. |
+| Navidrome scans the library | The run waits (`run_waiting`) and continues afterwards. |
+| Server restart, or Navidrome ends a slow plugin call | The run resumes from its last checkpoint. |
+| A user, library grant, or user's library access changes | The run is cancelled and restarts with the new access. |
+| Calculation settings or `dry_run` change | The run is cancelled. Request a new one. |
+| A user's data cannot be read | Five attempts in a row, then the next user. The failed user is retried in the next run. |
+
+A daily run missed while the server is offline is not made up.
 
 ## Monitoring and results
 
@@ -58,7 +70,7 @@ Summaries and `run_progress` stay at info level. Use them to watch a run; `runPr
 
 In a dry run, `updated` counts proposed changes; with writes enabled, it counts verified rating writes. `unchanged` counts matching results; `adopted` is the subset newly taken into management. `preserved` counts protected ratings. `ratingCounts` describes changes from 0 through 5 (0 means clears), rather than all stored ratings. `usersSkipped` counts users with no item evaluations. See the [technical reference](REFERENCE.md#logs-and-counters) for storage metrics and counter identities.
 
-Ratings reflect their **source read time**, not one frozen database state at run completion. An active library scan or incomplete/changing source can defer updates; review failures and request a new run after the source is stable. Include the full intended library scope when comparing artist totals.
+Ratings reflect their **source read time**, not one frozen database state at run completion. An incomplete or changing source can defer updates; review failures and request a new run after the source is stable. After a retry or restart, ratings written since the last checkpoint count as `unchanged`. Include the full intended library scope when comparing artist totals.
 
 When [zero weights](CONFIGURATION.md#exclude-a-star-level) are configured, item logs show `excludedSongs`, `eligibleSongs`, and `contributingRatedSongs` alongside the original source counts. `skip_excluded` means every rated song was excluded: the existing rating is retained and the item counts as `empty`, with no quota failure. Genuinely unrated items still follow the clearing policy; partially contributing items must still meet coverage.
 
@@ -81,3 +93,16 @@ python3 scripts/verify-audit.py /path/to/local-audit.log --explain-artist ARTIST
 The standard-library verifier checks the whole run using exact fractions, including zero-weight exclusions. Missing evidence or a mismatch fails with a nonzero exit code. Artist explanations list per-album song IDs, credits, raw histograms, filtered coverage counts, quotas, and scores; omit `--user` to explain all matching users. Excluded songs remain visible in the evidence. Checks use captured read-time data, not later database contents or ownership provenance.
 
 Audit logs contain private user identifiers, song IDs, and credit relationships. Keep them local and turn audit logging off afterward.
+
+## Troubleshooting
+
+| What you see | What to do |
+|---|---|
+| No scans after an upgrade | Enable the plugin again; see [Upgrade](#upgrade). |
+| Scans run, but ratings do not change | Turn **Preview only** off. Under **Preserve**, existing ratings are also kept. |
+| `missing_grants` or `run_skipped` | Select users and libraries on the plugin page and save. |
+| `run_waiting` | Navidrome is scanning the library. The run continues by itself. |
+| `user_scan_retry`, `user_scan_failed` | The `reason` field shows the error. The user is retried in the next run. |
+| `worker_recovered` | Navidrome ended a call that took over 30 seconds. The run resumes; if this repeats, the server is overloaded or the library is very large. |
+| `record_reset`, `startup_step_failed` | A stored record was damaged or storage was briefly unavailable. The plugin repairs or retries this itself; a scan request may need repeating. |
+| `storage_limit` | The library exceeds the [snapshot capacity](CONFIGURATION.md#performance-controls). |

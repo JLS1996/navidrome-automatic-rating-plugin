@@ -1,7 +1,7 @@
 {
   "name": "navidrome-automatic-rating-plugin",
   "author": "navidrome-automatic-rating-plugin contributors",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "Generate per-user album and artist ratings independently from user-rated songs.",
   "website": "https://github.com/JLS1996/navidrome-automatic-rating-plugin",
   "permissions": {
@@ -239,25 +239,25 @@
         },
         "run_now": {
           "type": "boolean",
-          "title": "Toggle to request a scan",
+          "title": "Scan now — flip this switch, then press Save",
           "default": false,
-          "description": "Flip this switch in either direction and save to request one scan."
+          "description": "Each flip followed by Save requests one scan. The position itself has no meaning."
         },
         "batch_size": {
           "type": "integer",
-          "title": "Work units per checkpoint",
+          "title": "Work units per batch",
           "default": 25,
           "minimum": 1,
           "maximum": 100,
-          "description": "Work units processed between saved checkpoints (1–100; default 25)."
+          "description": "Work units processed per batch (1–100; default 25)."
         },
         "batch_interval_seconds": {
           "type": "integer",
-          "title": "Pause between worker callbacks (seconds)",
+          "title": "Worker interval (seconds)",
           "default": 10,
           "minimum": 5,
           "maximum": 300,
-          "description": "Seconds between worker callbacks (5–300; default 10)."
+          "description": "Seconds between worker ticks (5–300; default 10)."
         },
         "detail_logging": {
           "type": "string",
@@ -405,26 +405,21 @@
             },
             {
               "type": "Group",
-              "label": "Request a scan",
+              "label": "Scan now",
               "elements": [
                 {
                   "type": "VerticalLayout",
                   "elements": [
                     {
                       "type": "Control",
-                      "scope": "#/properties/run_now"
+                      "scope": "#/properties/run_now",
+                      "options": {
+                        "toggle": true
+                      }
                     },
                     {
                       "type": "Label",
-                      "text": "Flip this switch in either direction and save to request one scan."
-                    },
-                    {
-                      "type": "Label",
-                      "text": "\u00a0"
-                    },
-                    {
-                      "type": "Label",
-                      "text": "A scan starts on the next worker tick, normally within 10 seconds. No reset or Navidrome restart is needed."
+                      "text": "Each flip followed by Save requests one scan, whether you turn the switch on or off. The position itself has no meaning."
                     },
                     {
                       "type": "Label",
@@ -432,7 +427,15 @@
                     },
                     {
                       "type": "Label",
-                      "text": "Saving the same position does not request another scan. A request during an active scan joins that scan."
+                      "text": "The scan normally starts within 10 seconds. While Preview only is on, results appear in the Navidrome logs and no rating changes."
+                    },
+                    {
+                      "type": "Label",
+                      "text": "\u00a0"
+                    },
+                    {
+                      "type": "Label",
+                      "text": "Saving other settings does not start a scan. If a scan is already running, your request joins it."
                     }
                   ]
                 }
@@ -939,7 +942,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "Lower values save progress more often. Higher values reduce checkpoint overhead but can repeat more work after an interruption."
+                      "text": "Access and Navidrome's library scan status are checked before each batch. Progress is saved about every 5 seconds and when a callback ends."
                     },
                     {
                       "type": "Label",
@@ -967,7 +970,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "Batches within one callback do not pause. Usually leave this at 10 seconds."
+                      "text": "A tick is skipped while an earlier one is still working. Usually leave this at 10 seconds."
                     },
                     {
                       "type": "Label",

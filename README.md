@@ -5,95 +5,61 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/JLS1996/navidrome-automatic-rating-plugin/build.yml?branch=main&style=plastic&logo=github&label=CI)](https://github.com/JLS1996/navidrome-automatic-rating-plugin/actions/workflows/build.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=plastic)](LICENSE)
 [![Version](https://img.shields.io/github/v/release/JLS1996/navidrome-automatic-rating-plugin?style=plastic&label=version&color=green)](https://github.com/JLS1996/navidrome-automatic-rating-plugin/releases/latest)
+[![Tested with Navidrome 0.64.2 and 0.66.0](https://img.shields.io/badge/tested%20with-Navidrome%200.64.2%20%7C%200.66.0-orange?style=plastic)](docs/DEVELOPMENT.md#real-navidrome-integration)
 
-[![Tested with Navidrome 0.64.2](https://img.shields.io/badge/tested%20with-Navidrome%200.64.2-orange?style=plastic)](https://github.com/navidrome/navidrome/releases/tag/v0.64.2)
+A [Navidrome](https://www.navidrome.org/) plugin that calculates album and artist ratings from each user's song ratings. Your song ratings and music files are never changed.
 
-Automatically calculate **album and artist ratings from each user's song ratings** in [Navidrome](https://www.navidrome.org/). Artist ratings come directly from songs, independently of album ratings. Song ratings and music files stay unchanged.
+![You rate songs, the plugin calculates a weighted average, and album and artist ratings appear](docs/images/how-it-works.svg)
 
-**[Download the plugin](https://github.com/JLS1996/navidrome-automatic-rating-plugin/releases/latest/download/navidrome-automatic-rating-plugin.ndp)** · [Configuration guide](docs/CONFIGURATION.md) · [Release notes](RELEASE_NOTES.md)
+## What it looks like
 
-> [!IMPORTANT]
-> **AI-assisted development**
->
-> This plugin was developed with AI assistance.
+![The same album before and after a scan: unrated, then four stars](docs/images/before-after-album.png)
 
-![General settings: preview mode and requesting a scan](docs/images/general.png)
+![Artist list with calculated ratings](docs/images/artists-rated.png)
 
-*Actual Navidrome settings, captured in a fictional demo library.*
+*Real Navidrome screenshots of a fictional demo library.*
 
-## Features
+## Install
 
-- **Independent outputs:** generate album ratings, artist ratings, or both.
-- **Artist credits:** use album artists or each song's performing artists, including guests.
-- **Your calculation:** customize star weights, exclude star levels, and require enough rated songs.
-- **Manual rating protection:** preserve existing ratings and detected manual edits, or replace them when migrating.
-- **Automatic or on demand:** run daily at your chosen UTC time, or flip the scan switch and save.
+You need **Navidrome 0.64.2 or newer** with plugins enabled.
 
-## Before you start
+1. Download **[navidrome-automatic-rating-plugin.ndp](https://github.com/JLS1996/navidrome-automatic-rating-plugin/releases/latest/download/navidrome-automatic-rating-plugin.ndp)** into Navidrome's plugins folder.
+2. In Navidrome, open **Plugins** and rescan, then open the plugin.
+3. Choose which **users and libraries** it may use, enable it, and save.
+
+Updating? Follow the [upgrade steps](docs/OPERATIONS.md#upgrade); Navidrome turns a plugin off whenever its file changes.
+
+## First scan
 
 > [!CAUTION]
-> **This plugin can change or clear album and artist ratings.**
->
-> Back up your Navidrome database and plugin storage. Preview mode is on by default (`dry_run=true`): review `user_summary` and `run_summary` in the logs before turning it off and requesting another scan.
->
-> The `replace` policy can overwrite manual ratings and ratings from other plugins. Disable older rating plugins before enabling writes.
+> With **Preview only** turned off, this plugin changes and can clear album and artist ratings. Back up your Navidrome database first.
 
-## Installation
+1. Leave **Preview only** on. Flip **Scan now** and press **Save**.
+2. Read the `user_summary` and `run_summary` lines in the Navidrome log.
+3. Happy with the result? Turn **Preview only** off, flip **Scan now** again, and save.
 
-Requires **Navidrome 0.64.2 or newer** with native plugins enabled. No Node.js, Python, or source build is needed on your server.
+![The Scan now switch](docs/images/scan-now.png)
 
-1. Download **[navidrome-automatic-rating-plugin.ndp](https://github.com/JLS1996/navidrome-automatic-rating-plugin/releases/latest/download/navidrome-automatic-rating-plugin.ndp)**. A [SHA-256 checksum](https://github.com/JLS1996/navidrome-automatic-rating-plugin/releases/latest/download/navidrome-automatic-rating-plugin.ndp.sha256) is available; see [verification instructions](docs/OPERATIONS.md#verify-a-download).
-2. Copy it into your Navidrome plugins directory and rescan plugins, or restart Navidrome so it appears.
-3. Open **navidrome-automatic-rating-plugin**, grant access to the intended **users and libraries**, and enable it.
-4. Choose your settings and save. Settings apply without restarting Navidrome.
+After that, it runs every day at 03:00 UTC. You can change the time.
 
-**Upgrading an existing installation?** Verify the download, then save it under your existing installed filename (usually `automatic-ratings.ndp`). Keep plugin storage and replace the old package; do not install a second copy. See [upgrade instructions](docs/OPERATIONS.md#ownership-and-upgrades).
-
-## Configuration
-
-Each granted user gets separate results, using only libraries that both the user and plugin can access.
-
-**General** contains preview, scan requests, the daily schedule, and artist credits. **Albums** and **Artists** each start with their output switch. **Extra** contains performance and logging.
+## Settings worth knowing
 
 | Setting | Default |
 |---|---|
-| Outputs | Albums and artists |
+| Ratings you set yourself | Kept (`Preserve`) |
+| Songs that must be rated | 30%, and at least 1 |
+| Weight of 1★ to 5★ songs | 1, 2, 3, 4, 5: higher ratings count more |
 | Artist credits | Album artists |
-| Required coverage | At least 30% of eligible songs and at least 1 rated song |
-| Weights, from 1★ to 5★ | `1, 2, 3, 4, 5` — higher ratings have more influence |
-| Existing ratings | Preserve manual ratings; refresh this plugin's output |
-| Daily start time | **03:00 UTC** |
 
-Set all five weights to `1` for a simple average, or use `0` to exclude a star level from scoring and coverage. One 5-star song and four 1-star songs produce **3 stars** with default weights, or **2 stars** with equal weights.
+[See every setting, with pictures →](docs/CONFIGURATION.md)
 
-<details>
-<summary>See Albums settings</summary>
+## More
 
-![Albums settings: output switch and existing-rating policy](docs/images/album-ratings.png)
+- [Configuration](docs/CONFIGURATION.md): settings and examples
+- [Operations](docs/OPERATIONS.md): upgrades, migration, logs, troubleshooting
+- [Technical reference](docs/REFERENCE.md): exact rules, recovery, log fields
+- [Development](docs/DEVELOPMENT.md): build and test
+- [Audit](docs/AUDIT.md): known limits and what was checked
+- [Release notes](RELEASE_NOTES.md) · [Report a problem](https://github.com/JLS1996/navidrome-automatic-rating-plugin/issues) (remove private details from logs)
 
-Album and artist calculations have separate settings. See the [configuration guide](docs/CONFIGURATION.md) for examples and clearing rules.
-
-</details>
-
-## Running the plugin
-
-Runs start daily at the configured time. For a scan now, flip **Toggle to request a scan** (`run_now`) in either direction and save. **No reset or Navidrome restart is needed.** If a scan is already running, the request joins it.
-
-<details>
-<summary>See the scan switch and schedule in General</summary>
-
-![Daily schedule and the scan request switch](docs/images/scan-and-schedule.png)
-
-</details>
-
-## Help and development
-
-[Operations and troubleshooting](docs/OPERATIONS.md) · [Technical reference](docs/REFERENCE.md) · [Audit and roadmap](docs/AUDIT.md)
-
-[Report a bug or suggest a feature](https://github.com/JLS1996/navidrome-automatic-rating-plugin/issues). Include your Navidrome and plugin versions, relevant settings, and a log excerpt with private details removed.
-
-To contribute, start with the [development instructions](docs/REFERENCE.md#build-and-benchmark).
-
-## Credits and license
-
-Inspired by [mattnic/navidrome-album-ratings](https://github.com/mattnic/navidrome-album-ratings). Released under the [MIT License](LICENSE).
+This plugin was developed with AI assistance. Inspired by [mattnic/navidrome-album-ratings](https://github.com/mattnic/navidrome-album-ratings). [MIT License](LICENSE).

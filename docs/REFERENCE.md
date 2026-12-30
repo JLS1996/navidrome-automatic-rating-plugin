@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Configuration](CONFIGURATION.md) · [Operations guide](OPERATIONS.md)
 
-This page covers calculation contracts, source validation, event schemas, recovery, and development.
+This page covers calculation contracts, source validation, recovery, and event schemas. For building and testing, see [Development](DEVELOPMENT.md).
 
 ## Calculation contracts
 
@@ -25,19 +25,25 @@ For each user, the plugin intersects library grants with the user's accessible l
 
 Before artist changes, it re-enumerates albums and compares source song IDs, rating values, and attributed artist IDs. An incomplete, unreadable, duplicated, or changed source defers all remaining artist writes for that user. Valid album updates remain independent. A failed album rating write does not invalidate otherwise valid artist source data. Blocked artist events cover known groups; artists absent from unreadable sources cannot be counted.
 
-Active library scans block source processing or writes. Item failures retry on the next full run. Fatal inventory/API failures end the affected user's scan; later users can continue on another tick. Ratings represent individual source reads, not a whole-run transaction. Changes after verification can still be absent from a result.
+Before each batch and each rating write, the plugin checks that no library scan is active. If one is, it returns to its last checkpoint and continues when the scan ends; no item is counted as failed. Item failures retry on the next full run. An inventory/API failure returns to the last checkpoint and is retried on later ticks. After five consecutive failures the user is reported as `user_scan_failed`, and the next user is processed. Ratings represent individual source reads, not a whole-run transaction. Changes after verification can still be absent from a result.
 
 Before a rating write, the plugin records its intent in KV, re-reads the target (and album source songs), then rechecks calculation settings, grants/access, and scan status before calling `setRating`. A change during intent storage therefore defers the write. It verifies the resulting rating before finalizing ownership. A lost response or failed finalization can be reconciled from the pending intent on a later scan. Attempted but unverified writes retain their intent. If no API write was attempted, the previous resolved ownership is restored; a failed restoration emits `write_intent_cleanup_failed`. The API does not provide an atomic compare-and-set or whole-run transaction; later edits can still occur between host calls. Ownership keys exceeding the host's 256-byte UTF-8 limit fail without a rating write.
 
 Transient checkpoint-read errors leave saved progress intact for retry; only unreadable saved contents or invalid state trigger the corruption reset path. Metrics-save failures emit `snapshot_metrics_save_failed` and do not abort scans or capacity cancellation.
 
-Worker callbacks serialize by atomically cancelling their recurring schedule and rearming it in `finally`. Batches share a 20-second callback budget and checkpoint between batches. Daily callbacks queue requests. Manual switch changes are captured on initialization after a settings reload and checked again by workers; either transition requests work, while the consumed position persists across reloads and restarts. A forced termination before rearming can require a Navidrome restart. Persisted requests/progress survive restart, subject to configuration/access checks; missed offline daily events are not automatically replayed.
+A user, library-grant, or library-access change cancels the run and starts a new one with the current access, provided the calculation settings are still the same. Changed settings cancel the run without restarting it.
+
+**Scheduling.** Initialization creates the worker timer first; the worker repeats any later startup step that fails (`startup_step_failed`). The worker timer stays in place permanently. Each callback takes a lock by creating a second schedule, `automatic-ratings-lock`, which succeeds for only one caller, and removes it when done. Navidrome ends every plugin call after 30 seconds without running its cleanup. In that case the lock's own 60-second timer releases it (`worker_recovered`), and the next worker tick resumes from the checkpoint.
+
+**Checkpoints.** Batches share a callback budget of up to 20 seconds. Progress is saved when at least 5 seconds have passed since the last save, at each user boundary, and at the end of a callback. If loading the snapshot is slow, the budget shrinks to leave time for saving it. Work after the last checkpoint is repeated after an interruption; ratings already written then count as `unchanged`.
+
+**Requests.** Daily callbacks queue a request. Scan-switch changes are captured when a settings save reloads the plugin and checked again by the worker. The consumed position persists across reloads and restarts. An unreadable request or schedule record is discarded and reported as `record_reset`; it never starts a run by itself. Daily events missed while offline are not replayed.
 
 ### Unrated-user precheck
 
 The shortcut uses paginated `search3` song/artist reads, validates unique song IDs and per-album counts against the library inventory, and rechecks album IDs/counts/ratings/credits. Album-artist target IDs use the structured album inventory credits; performing targets use song credits. A positive song rating ends the precheck early.
 
-Missing, malformed, or changing data falls back to full evaluation. Prefix-scoped KV ownership listing includes earlier releases' records. Any enabled-output ownership history also forces full evaluation so manual zero overrides and pending writes are observed. Eligible clears prevent skipping; unmanaged ratings may remain protected under preserve. The precheck changes neither ratings nor ownership.
+Missing, malformed, or changing data falls back to full evaluation. Prefix-scoped KV ownership listing includes earlier releases' records. Usernames whose stored form contains a backslash (for example, names with quotes) cannot be listed by the host and always get a full evaluation. Any enabled-output ownership history also forces full evaluation so manual zero overrides and pending writes are observed. Eligible clears prevent skipping; unmanaged ratings may remain protected under preserve. The precheck changes neither ratings nor ownership.
 
 ## Logs and counters
 
@@ -116,45 +122,8 @@ Snapshot capacity is 24 MiB and total KV permission is 64 MB. A conservative gro
 
 `snapshotMetricsScope:"run"` identifies the scope of the peaks. Sizes count decoded checkpoint bytes, not base64 or process memory. Peaks persist separately across callbacks. The final compact checkpoint is saved before `run_summary`; its size can be much smaller than the active peak. Full snapshot encoding still costs time, so runtime is not guaranteed to scale linearly with song count.
 
-## Build and benchmark
+## Plugin interface
 
-CI uses Node.js 22+, Python 3, `zip`, Binaryen v125, and Extism JS PDK v1.7.0. Compiler downloads are checksum-verified. Put `extism-js`, `wasm-merge`, and `wasm-opt` on PATH, or set `EXTISM_JS` to the compiler path.
+The plugin exports `nd_on_init`, `nd_scheduler_callback`, and `automatic_ratings_calculate` (input: `{histogram:[unrated,one,two,three,four,five],options:{...}}`). Host permissions cover Subsonic API, users, library metadata, scheduler, and KV. No filesystem, direct database, or external HTTP permission is requested. See the [manifest](../manifest.json) and [source](../src/plugin.js).
 
-```bash
-npm ci --ignore-scripts --no-audit --no-fund
-npm test
-npm run build
-npm run test:wasm
-```
-
-The build creates `dist/navidrome-automatic-rating-plugin.ndp` containing exactly `manifest.json`, `plugin.wasm`, and `LICENSE`, plus the adjacent `navidrome-automatic-rating-plugin.ndp.sha256` checksum. Run `sha256sum -c navidrome-automatic-rating-plugin.ndp.sha256` from `dist` to verify it. Compiled-WASM tests use simulated host functions and fictional data, including write/clear branches and fresh callback instances. The pinned npm SDK is a development dependency; the deployed plugin requires neither npm nor Python.
-
-[CI](../.github/workflows/build.yml) tests, builds, verifies package contents, runs native scaling/write checks and real Navidrome integration, then uploads the validated artifact/checksum. Matching version tags publish regular releases; tags with a SemVer suffix such as `-rc.1` publish prereleases.
-
-### Isolated Navidrome integration
-
-With `ffmpeg` and the checksum-verified official Navidrome 0.64.2 (10114574) binary available, run:
-
-```bash
-python3 scripts/test-navidrome.py --navidrome /path/to/navidrome
-```
-
-The script creates a new temporary library, generated music files, users, database, and plugin storage; it binds only to loopback and never accepts an existing server or data directory. Settings and repeated scan requests are saved through the authenticated native API without restarting the server. Unchanged saves and a later process restart must not replay consumed requests. It checks a custom-quota migration with matching and differing foreign ratings, then repeats it to verify zero writes, zero new adoptions, and unchanged annotation timestamps. Every run reconciles database rating/timestamp changes with summary write counts, including song isolation. It also checks manual edits (including zero), preserve/replace, clears, performing attribution, independent zero-weight exclusions, and unchanged music files. Excluded-only rated sources retain their values; genuinely unrated outputs can still clear. A seeded pending intent checks recovery after lost ownership finalization. Success removes the fixture; failure retains it for diagnosis. This tests a controlled installation, not writes on a user's production library.
-
-For the native Extism benchmark:
-
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -r scripts/benchmark-requirements.txt
-.venv/bin/python scripts/benchmark-wasm.py --albums 64 128 256
-.venv/bin/python scripts/benchmark-wasm.py --albums 256 --write
-.venv/bin/python scripts/benchmark-wasm.py --albums 256 --full-scan
-```
-
-Run these commands from the repository root. `--wasm /path/to/previous/plugin.wasm` compares builds; `--full-scan` disables skipping. The script reconciles fictional rated/unrated-user outcomes and compares reported peaks with observed checkpoints. Timing separates execution from instance compilation and excludes scheduler delays and real-server latency. `--write` affects only the in-memory fixture. Native Extism avoids the JavaScript development SDK's signed allocation-address limitation in long simulated callbacks.
-
-The plugin exports `nd_on_init`, `nd_scheduler_callback`, and `automatic_ratings_calculate` (input: `{histogram:[unrated,one,two,three,four,five],options:{...}}`). Host permissions cover Subsonic API, users, library metadata, scheduler, and KV. No filesystem, direct database, or external HTTP permission is requested. See the [manifest](../manifest.json) and [source](../src/plugin.js) for the complete contracts.
-
-The audit verifier accepts both current and legacy log prefixes. Durable `automatic-ratings:v1:` storage keys and the `automatic_ratings_calculate` host export retain their original names for compatibility. The plugin display name and new-install package name match the repository. CI tests both a fresh install under the new filename and an in-place upgrade from v0.4.1 under the original filename.
-
-The settings UI uses non-breaking-space Label elements as blank-line spacers. Navidrome 0.64.2’s JSON Forms 2.5.2 renderer fixes vertical layout spacing at zero and ignores margin options; these supported elements give paragraphs and following controls a visible gap without changing configuration values.
+Storage keys (`automatic-ratings:v1:`) and the `automatic_ratings_calculate` export keep their original names for compatibility.

@@ -4,7 +4,28 @@
 
 Change these settings in Navidrome's plugin UI. Follow the [operations guide](OPERATIONS.md#apply-settings-and-permissions) to apply changes. The [manifest](../manifest.json) contains the complete schema.
 
-The settings UI groups options under **General**, **Albums**, **Artists**, and **Extra**. General contains preview mode, the scan request switch, the daily UTC schedule, and artist credits. Each output switch is at the top of its own ratings tab. Help is displayed in separate text blocks, with blank-line spacing between paragraphs and before the next setting. General contains preview mode, the scan request switch, the daily UTC schedule, and artist credits. Each output switch is at the top of its own ratings tab. Help is displayed in separate text blocks, with blank-line spacing between paragraphs and before the next setting. General contains preview mode, the scan request switch, the daily UTC schedule, and artist credits. Each output switch is at the top of its own ratings tab. Help is displayed in separate text blocks, with blank-line spacing between paragraphs and before the next setting. The tables below use the configuration keys; dropdowns in Navidrome show readable labels for the same values.
+The settings have four tabs. The tables below use the configuration keys; Navidrome shows readable labels for the same settings.
+
+| Tab | Contains |
+|---|---|
+| [General](images/settings-general.png) | Preview only, Scan now, daily time, artist credits |
+| [Albums](images/settings-albums.png) | Album output, existing ratings, coverage, weights |
+| [Artists](images/settings-artists.png) | The same options for artists |
+| [Extra](images/settings-extra.png) | Performance and logging |
+
+<details>
+<summary>Show the General tab</summary>
+
+![General tab with default settings](images/settings-general.png)
+
+</details>
+
+<details>
+<summary>Show the Albums tab</summary>
+
+![Albums tab with default settings](images/settings-albums.png)
+
+</details>
 
 ## Choose what to rate
 
@@ -28,6 +49,10 @@ Names are never split on punctuation. A four-song album shared by fictional **Au
 Artist ratings belong globally to a user and artist; library grants select their inputs. Include the full intended catalogue before replacing an artist's rating.
 
 ## Set the coverage requirement
+
+![An album with five of six songs rated and its calculated four-star rating](images/album-rated.png)
+
+*Five of six songs are rated, so the default 30% (two songs) is met.*
 
 An item qualifies only when **both** its percentage and minimum-count requirements are met. Unrated songs count toward coverage but stay out of the average. Rated songs with zero weight are excluded from both requirements.
 
@@ -117,7 +142,7 @@ For a first run after another ratings plugin, see [migration and ownership](OPER
 | Setting | Default | What you can change |
 |---|---|---|
 | `run_time_utc` | `03:00` | Daily start time as `HH:MM` in **UTC**. Convert from your local time when setting it. |
-| `run_now` | `false` | Flip either way and save to request one scan on the next worker tick, normally within 10 seconds. |
+| `run_now` | `false` | **Scan now**: flip either way and save to request one scan. It normally starts within 10 seconds. |
 
 For switch behavior and repeated requests, see [manual runs](OPERATIONS.md#schedule-and-manual-runs).
 
@@ -126,14 +151,14 @@ For switch behavior and repeated requests, see [manual runs](OPERATIONS.md#sched
 | Setting | Default | When to change it |
 |---|---|---|
 | `skip_unrated_users` | `true` | Set false if you want per-item results for every user, including users with no rated songs. |
-| `batch_size` | `25` | Work units per checkpoint, from 1 to 100. Larger batches save progress less often. |
-| `batch_interval_seconds` | `10` | Delay before continuing unfinished work or checking requests, from 5 to 300 seconds. |
+| `batch_size` | `25` | Work units per batch, from 1 to 100. Access and the library scan status are checked before each batch. |
+| `batch_interval_seconds` | `10` | How often the worker continues unfinished work or checks for requests, from 5 to 300 seconds. |
 
 The unrated-user shortcut validates bulk data and existing ratings first. Ownership history, required clears, or uncertain data force a full scan. Skipped users receive `skipped:true` summaries with zero processed items.
 
-Batches share a **20-second callback budget**, followed by the continuation interval. A shorter interval resumes work sooner; larger batches reduce checkpoint overhead but repeat more work after interruptions. Slow host calls can exceed the budget. Keep the defaults unless tuning a large library.
+Batches share a budget of up to **20 seconds per callback**. Progress is saved about every 5 seconds and when a callback ends, so an interruption repeats only a little work. The budget shrinks when saving is slow, to stay below Navidrome's 30-second limit for plugin calls. Keep the defaults unless tuning a large library.
 
-There is no verified maximum song count or guaranteed linear runtime. Snapshot capacity is **24 MiB**, with **64 MB** total plugin storage. Use the progress logs to assess runtime and storage use for your catalogue. A small checkpoint after completion is not the active storage peak.
+There is no verified maximum song count, and very large libraries take disproportionately longer. Snapshot capacity is **24 MiB**, with **64 MB** total plugin storage. Use the progress logs to assess runtime and storage use for your catalogue. A small checkpoint after completion is not the active storage peak.
 
 ## Logging settings
 

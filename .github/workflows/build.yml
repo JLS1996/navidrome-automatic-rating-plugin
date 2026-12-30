@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -104,6 +104,21 @@ jobs:
           echo '83b3e7766db5891d5552d9ce7b26ded6fe971be86242abf9b0f0aa04b71ded85  /tmp/automatic-ratings-v0.4.1.ndp' | sha256sum -c -
           python3 scripts/test-navidrome.py --navidrome "$RUNNER_TEMP/navidrome-host/navidrome" \
             --plugin-id automatic-ratings --upgrade-from /tmp/automatic-ratings-v0.4.1.ndp
+      - name: Exercise installed plugin and upgrade from v0.5.1 on isolated Navidrome 0.66.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o /tmp/navidrome-host-066.tar.gz \
+            https://github.com/navidrome/navidrome/releases/download/v0.66.0/navidrome_0.66.0_linux_amd64.tar.gz
+          echo '97e01f314a3539e3a9d6d5872180a41a51aa1de027aa9ba336fb7bedd0a9d916  /tmp/navidrome-host-066.tar.gz' | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/navidrome-host-066"
+          tar -xzf /tmp/navidrome-host-066.tar.gz -C "$RUNNER_TEMP/navidrome-host-066"
+          curl -fL --retry 3 -o /tmp/plugin-v0.5.1.ndp \
+            https://github.com/JLS1996/navidrome-automatic-rating-plugin/releases/download/v0.5.1/navidrome-automatic-rating-plugin.ndp
+          echo 'f9c5f75ce880ff4d83cfcdcbf83a64234680c0fe178df710c4aa7c28eae715c1  /tmp/plugin-v0.5.1.ndp' | sha256sum -c -
+          python3 scripts/test-navidrome.py --navidrome "$RUNNER_TEMP/navidrome-host-066/navidrome"
+          python3 scripts/test-navidrome.py --navidrome "$RUNNER_TEMP/navidrome-host-066/navidrome" \
+            --upgrade-from /tmp/plugin-v0.5.1.ndp
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
