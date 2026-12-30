@@ -1,4 +1,4 @@
-"""Exercise the installed plugin against an isolated Navidrome 0.64.2 server.
+"""Exercise the installed plugin against an isolated, supported Navidrome server.
 
 Requires ffmpeg and a checksum-verified Navidrome binary. Creates only fictional
 music, users, and a new temporary database; never connects to an existing server.
@@ -23,6 +23,9 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+
+SUPPORTED = ("0.64.2 (10114574)", "0.66.0 (759695ae)")
 
 
 def check(condition, message):
@@ -198,7 +201,8 @@ def exercise(binary, package, plugin_id="navidrome-automatic-rating-plugin", upg
                 "SELECT user_id,item_id,item_type,rating,rated_at FROM annotation")}
 
     try:
-        check(subprocess.check_output([str(binary), "--version"], text=True).strip() == "0.64.2 (10114574)", "Use Navidrome 0.64.2 (10114574)")
+        version = subprocess.check_output([str(binary), "--version"], text=True).strip()
+        check(version in SUPPORTED, f"Use an official build of Navidrome {' or '.join(SUPPORTED)}, not {version}")
         for album, count, catalogue, performer in [("Example Bright", 1, "Example Catalogue", "Example Performer"),
                 ("Example Dim", 4, "Example Catalogue", "Example Performer"),
                 ("Example Sparse", 4, "Example Other Catalogue", "Example Other Performer")]:
@@ -327,7 +331,7 @@ def exercise(binary, package, plugin_id="navidrome-automatic-rating-plugin", upg
             rating("album", bright["id"]) == rating("album", dim["id"]) == rating("artist", catalogue) == 0,
             "Zero-weight settings must still clear genuinely unrated eligible outputs")
         check(all(hashlib.sha256(path.read_bytes()).digest() == digest for path, digest in file_hashes.items()), "Music files changed")
-        print("Real Navidrome integration passed: live settings/permission reloads, both scan-switch directions without server restarts, no replay on unchanged saves/restarts, audit dry run, custom-quota migration, writes, adoption, pending-intent recovery, zero-write/timestamp convergence, manual overrides, replace, clears, performing attribution, zero-weight exclusions, song/file isolation.", flush=True)
+        print(f"Real Navidrome {version} integration passed: live settings/permission reloads, both scan-switch directions without server restarts, no replay on unchanged saves/restarts, audit dry run, custom-quota migration, writes, adoption, pending-intent recovery, zero-write/timestamp convergence, manual overrides, replace, clears, performing attribution, zero-weight exclusions, song/file isolation.", flush=True)
     except BaseException:
         print(f"Fictional integration fixture retained at {root}", flush=True)
         raise
@@ -340,7 +344,7 @@ def exercise(binary, package, plugin_id="navidrome-automatic-rating-plugin", upg
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--navidrome", type=Path, required=True, help="Checksum-verified Navidrome 0.64.2 binary")
+    parser.add_argument("--navidrome", type=Path, required=True, help="Checksum-verified binary of a supported Navidrome version")
     parser.add_argument("--package", type=Path, default=Path(__file__).resolve().parents[1] / "dist/navidrome-automatic-rating-plugin.ndp")
     parser.add_argument("--plugin-id", choices=["navidrome-automatic-rating-plugin", "automatic-ratings"],
         default="navidrome-automatic-rating-plugin", help="Installed filename/ID; legacy ID verifies upgrade compatibility")

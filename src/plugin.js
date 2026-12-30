@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.5.1";
+const VERSION = "0.6.0";
 const NAME = "navidrome-automatic-rating-plugin";
 const AUDIT_SOURCE_FORMAT = "structured_song_ratings_v1";
 // Keep the durable namespace and host export names compatible with existing installs.
@@ -12,8 +12,16 @@ const HANDLED_KEY = PREFIX + "daily-handled";
 const SCHEDULE_KEY = PREFIX + "schedule";
 const METRICS_KEY = PREFIX + "snapshot-metrics";
 const WORKER_ID = "automatic-ratings-worker";
+const LOCK_ID = "automatic-ratings-lock";
 const DAILY_ID = "automatic-ratings-daily";
 const BUDGET_MS = 20000;
+// Navidrome terminates any plugin call after 30 seconds, without running its
+// cleanup. A lock may only be considered abandoned well after that.
+const HOST_LIMIT_MS = 30000, LOCK_SECONDS = 60;
+// Encoding a checkpoint costs far more than reading an album. Batches within
+// one callback share a checkpoint when they finish close together.
+const CHECKPOINT_MS = 5000;
+const MAX_USER_ATTEMPTS = 5;
 const PAGE_SIZE = 500;
 const MAX_STATE_BYTES = 24 * 1024 * 1024;
 // Reserve more than the maximum growth of all mutable counters/timestamps in
@@ -75,6 +83,16 @@ function signature(settings) {
   return JSON.stringify(Object.entries(settings).filter(([key]) => ![
     "run_now", "run_time_utc", "batch_size", "batch_interval_seconds", "detail_logging",
   ].includes(key)).sort(([a], [b]) => compare(a, b)));
+}
+// A plugin instance's configuration cannot change: saving settings reloads the
+// plugin. Each host read is slow enough to dominate a scan when repeated.
+function cachedReader(read) {
+  const values = new Map();
+  return key => { if (!values.has(key)) values.set(key, read(key)); return values.get(key); };
+}
+function scannerActive() {
+  const error = Error("Library scanner is active; the run continues after indexing finishes");
+  error.scannerActive = true; return error;
 }
 function compare(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
 function validId(id) { return typeof id === "string" && id.length > 0 && id.length <= 1024; }
@@ -170,7 +188,7 @@ function validateAlbum(album, expected) {
     // wrapper requires Navidrome + OpenSubsonic before accepting these objects.
     const rating = starRating(song.userRating, !Object.prototype.hasOwnProperty.call(song, "userRating"));
     histogram[rating]++;
-    return { ...song, userRating: rating };
+    return { id: song.id, userRating: rating, artists: song.artists };
   }).sort((a, b) => compare(a.id, b.id));
   return { songs, histogram };
 }
@@ -253,7 +271,7 @@ function decideRating(result, current, owner, policy, clear) {
 
 function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now(), maxStateBytes = MAX_STATE_BYTES }) {
   let measuredState = null, reservedBytes = 0;
-  let metricsState = null, metrics = null;
+  let metricsState = null, metrics = null, checkpointAt = -Infinity, unsaved = false;
   function call(name, input = {}) {
     const response = host(name, input);
     if (!response || typeof response !== "object" || Array.isArray(response)) throw Error(`${name}: invalid response`);
@@ -280,6 +298,19 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
     return r;
   }
   function get(key) { const r = stored(key); return r.exists ? decode(r.value) : null; }
+  // Small bookkeeping records must never block the plugin. A failed read still
+  // throws, so an outage is retried; only unreadable contents are discarded.
+  function record(key, valid) {
+    const r = stored(key);
+    if (!r.exists) return { value: null, damaged: false };
+    try {
+      const value = decode(r.value);
+      if (value === null || valid(value)) return { value, damaged: false };
+    } catch (_) { /* Reported below. */ }
+    event("error", "record_reset", { record: key.slice(PREFIX.length), action: "discard_damaged_value" });
+    put(key, null);
+    return { value: null, damaged: true };
+  }
   function put(key, value) { call("kvstore_set", { key, value: encode(value) }); }
   function event(level, eventName, data = {}) {
     log(level, `${NAME}: ${JSON.stringify({ schemaVersion: 1, event: eventName, ...data })}`);
@@ -306,7 +337,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
   function assertNotScanning(user) {
     const status = api("getScanStatus", user).scanStatus;
     if (!status || typeof status.scanning !== "boolean") throw Error("Missing scan status");
-    if (status.scanning) throw Error("Library scanner is active; retry after indexing finishes");
+    if (status.scanning) throw scannerActive();
   }
   function freshState() {
     return { version: 3, active: false, signature: "", startedAt: 0, completedAt: null,
@@ -331,6 +362,8 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
       if (state.version !== 3 || typeof state.active !== "boolean" || typeof state.signature !== "string" ||
           !Array.isArray(state.users) || state.users.some(u => !validId(u)) || !Array.isArray(state.grants) ||
           state.grants.some(id => !Number.isSafeInteger(id) || id < 1) ||
+          !["undefined", "boolean"].includes(typeof state.waiting) || !["undefined", "boolean"].includes(typeof state.restart) ||
+          !(state.attempts === undefined || Number.isSafeInteger(state.attempts) && state.attempts >= 0) ||
           !Number.isSafeInteger(state.userIndex) || state.userIndex < 0 || state.userIndex > state.users.length ||
           state.usersCompleted !== state.userIndex ||
           ![state.startedAt, state.totals?.sourceErrors, state.totals?.scannedSongs, state.totals?.ratedSongs,
@@ -441,6 +474,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
     const json = asciiJSON(state);
     if (json.length > maxStateBytes) storageLimit(state);
     call("kvstore_set", { key: STATE_KEY, value: btoa(json) });
+    checkpointAt = now(); unsaved = false;
     metrics.snapshotBytes = json.length; metrics.peakSnapshotBytes = Math.max(metrics.peakSnapshotBytes, json.length);
     metrics.peakReservedBytes = Math.max(metrics.peakReservedBytes, json.length);
     saveMetrics();
@@ -452,10 +486,19 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
     try { put(METRICS_KEY, metrics); }
     catch (error) { event("warn", "snapshot_metrics_save_failed", { reason: error.message }); }
   }
-  function cancel(state, reason) {
+  function cancel(state, reason, restart = false) {
     state.active = false; state.current = null; state.completedAt = now();
+    state.attempts = 0; state.waiting = false; state.restart = restart;
     saveState(state);
-    event("warn", "run_cancelled", { reason, action: "wait_for_new_request" });
+    event("warn", "run_cancelled", { reason, action: restart ? "restart_with_current_access" : "wait_for_new_request" });
+  }
+  // Access changed, not what the administrator asked for: start over with the
+  // new access, but only while the settings are those of the cancelled run.
+  function restartAfterAccessChange(state, settings) {
+    if (state.active || !state.restart) return state;
+    if (state.signature === signature(settings) && startRun().started) return loadState();
+    state.restart = false; saveState(state);
+    return state;
   }
   function startRun() {
     const settings = readSettings(readConfig), sig = signature(settings);
@@ -479,29 +522,35 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
     if (settings.audit_logging) event("info", "audit_config", { settings, sourceFormat: AUDIT_SOURCE_FORMAT });
     return { started: true };
   }
-  function checkContext(state, settings) {
+  function checkGrants(state, settings) {
     if (state.signature !== signature(settings)) { cancel(state, "calculation_or_safety_settings_changed"); return false; }
     if (JSON.stringify(assignedUsers()) !== JSON.stringify(state.users) || JSON.stringify(grantedLibraries()) !== JSON.stringify(state.grants)) {
-      cancel(state, "user_or_library_grants_changed"); return false;
-    }
-    if (state.current && JSON.stringify(userScope(state.current.user, state.grants)) !== JSON.stringify(state.current.scope)) {
-      cancel(state, "user_library_access_changed"); return false;
+      cancel(state, "user_or_library_grants_changed", true); return false;
     }
     return true;
   }
-  function beginUser(state) {
-    const user = state.users[state.userIndex];
-    const scope = userScope(user, state.grants);
-    state.current = { user, scope, startedAt: now(), phase: "inventory", libraryIndex: 0, offset: 0,
+  function checkScope(state) {
+    if (state.current && JSON.stringify(userScope(state.current.user, state.grants)) !== JSON.stringify(state.current.scope)) {
+      cancel(state, "user_library_access_changed", true); return false;
+    }
+    return true;
+  }
+  function checkContext(state, settings) { return checkGrants(state, settings) && checkScope(state); }
+  function newCurrent(user, scope) {
+    return { user, scope, startedAt: now(), phase: "inventory", libraryIndex: 0, offset: 0,
       albums: [], checkAlbums: [], index: 0, verifyIndex: 0, artistIndex: 0,
       groups: {}, seenSongs: {}, sources: [], artistIds: [], complete: true,
       sourceErrors: 0, scannedSongs: 0, ratedSongs: 0, sourceVerified: false, preflightSongs: 0,
       preflight: null, skipped: false, skipReason: null, sourceReadMode: "album",
       sourceReadStartedAt: null, sourceReadCompletedAt: null, sourceVerifiedAt: null,
       albumsSummary: emptyCounts(), artistsSummary: emptyCounts() };
+  }
+  function beginUser(state) {
+    const user = state.users[state.userIndex];
+    const scope = userScope(user, state.grants);
+    state.current = newCurrent(user, scope);
     reserveState(state, asciiJSON(state.current).length);
     if (!scope.length) event("warn", "empty_scope", { user, reason: "no_accessible_granted_libraries" });
-    else assertNotScanning(user);
   }
   function finishUser(state, settings) {
     const c = state.current;
@@ -703,10 +752,14 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
         const listed = call("kvstore_list", { prefix });
         // Navidrome omits an empty keys slice, just like its other omitempty
         // collections. Explicit malformed values must still fall back.
+        // The host matches prefixes with SQL LIKE, where a backslash (from a
+        // JSON-escaped username) is the escape character and hides every key.
+        if (prefix.includes("\\")) throw Error("Ownership inventory cannot be listed for this username");
         const keys = Object.prototype.hasOwnProperty.call(listed, "keys") ? listed.keys : [];
         if (!Array.isArray(keys)) throw Error("Ownership inventory is unavailable");
         for (const key of keys) {
-          if (typeof key !== "string" || !key.startsWith(prefix)) throw Error("Invalid ownership inventory");
+          if (typeof key !== "string" || !key.toLowerCase().startsWith(prefix.toLowerCase())) throw Error("Invalid ownership inventory");
+          if (!key.startsWith(prefix)) continue; // LIKE also ignores letter case.
           const tuple = JSON.parse(key.slice((PREFIX + "owner:").length));
           if (!Array.isArray(tuple) || tuple.length !== 3 || tuple[0] !== c.user ||
               !["album", "artist"].includes(tuple[1]) || !validId(tuple[2])) throw Error("Invalid ownership key");
@@ -779,10 +832,12 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
       if (kind === "artist" && !c.sourceVerified && decision.target !== null &&
           (decision.outcome === "updated" || settings.artist_rating_policy === "replace")) return { needsVerification: true };
       if (!settings.dry_run && storedOwner && JSON.stringify(owner) !== JSON.stringify(storedOwner)) put(key, owner);
-      if (decision.target !== null && (decision.outcome === "updated" || settings[`${kind}_rating_policy`] === "replace")) {
+      const settled = decision.outcome === "unchanged" && owner && !owner.manual && owner.rating === current;
+      adopted = decision.outcome === "unchanged" && settings[`${kind}_rating_policy`] === "replace" && !settled;
+      if (!settings.dry_run && (decision.outcome === "updated" || adopted)) {
         const before = fresh();
         if (before !== current) throw Error("Rating changed concurrently; deferred");
-        if (!settings.dry_run && decision.outcome === "updated") {
+        if (decision.outcome === "updated") {
           // Persist intent before the final safety checks. Access, settings, or
           // scan status can change while storage is being written, too.
           intentKey = key;
@@ -795,22 +850,19 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
         if (intentKey && fresh() !== current) throw Error("Rating changed concurrently; deferred");
         if (!checkContext(state, readSettings(readConfig))) throw Error("Scan context changed; deferred");
         assertNotScanning(c.user);
-        adopted = decision.outcome === "unchanged" && (owner?.rating !== current || owner?.manual);
-        if (!settings.dry_run) {
-          if (decision.outcome === "updated") {
-            writeAttempted = true;
-            api("setRating", c.user, { id: item.id, rating: decision.target });
-            const endpoint = kind === "album" ? "getAlbum" : "getArtist";
-            const verified = api(endpoint, c.user, { id: item.id })[kind];
-            if (!verified || verified.id !== item.id || starRating(verified.userRating, kind === "artist") !== decision.target) {
-              throw Error("Rating write could not be verified; intent retained for recovery");
-            }
+        if (decision.outcome === "updated") {
+          writeAttempted = true;
+          api("setRating", c.user, { id: item.id, rating: decision.target });
+          const endpoint = kind === "album" ? "getAlbum" : "getArtist";
+          const verified = api(endpoint, c.user, { id: item.id })[kind];
+          if (!verified || verified.id !== item.id || starRating(verified.userRating, kind === "artist") !== decision.target) {
+            throw Error("Rating write could not be verified; intent retained for recovery");
           }
-          put(key, { version: 1, rating: decision.target, manual: false, pending: null });
         }
-        if (settings.dry_run && decision.outcome === "updated") decision.action = decision.target === 0 ? "preview_clear" : "preview_update";
-        if (adopted) decision.action = settings.dry_run ? "preview_adopt" : "adopt";
+        put(key, { version: 1, rating: decision.target, manual: false, pending: null });
       }
+      if (settings.dry_run && decision.outcome === "updated") decision.action = decision.target === 0 ? "preview_clear" : "preview_update";
+      if (adopted) decision.action = settings.dry_run ? "preview_adopt" : "adopt";
     } catch (error) {
       // No API write was attempted: this intent cannot represent a successful
       // write. Remove it so a later matching manual edit is not adopted as ours.
@@ -819,6 +871,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
         try { put(intentKey, restoreOwner); }
         catch (cleanupError) { event("error", "write_intent_cleanup_failed", { kind, user: c.user, id: item.id, reason: cleanupError.message }); }
       }
+      if (error.scannerActive) throw error; // Nothing was written; the item is evaluated again.
       decision = { outcome: "failed", action: "failed", target: null, reason: "target_failed" };
       itemEvent(kind, item, c, result, current, decision, settings, error.message);
       countOutcome(summary, result, decision, manualOverride, false);
@@ -943,18 +996,54 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
         c.artistIndex--; c.phase = "check_inventory"; c.libraryIndex = 0; c.offset = 0;
       }
     } catch (error) {
+      if (error.scannerActive) throw error;
       const decision = { outcome: "failed", action: "failed", target: null, reason: "artist_read_failed" };
       countOutcome(c.artistsSummary, result, decision, false, false);
       itemEvent("artist", item, c, result, null, decision, settings, error.message);
     }
   }
-  function refresh(deadline = now() + BUDGET_MS, state = loadState()) {
+  // Discard uncheckpointed work and continue from the last saved position.
+  // Ratings written since then are found matching when evaluated again.
+  function rewind(state, change) {
+    const saved = loadState();
+    if (!saved.active || saved.startedAt !== state.startedAt) throw Error("Saved scan is no longer active");
+    if (change(saved) !== false) saveState(saved);
+  }
+  function waitForScanner(state) {
+    rewind(state, saved => {
+      if (saved.waiting) return false; // Already recorded; do not rewrite the snapshot on every tick.
+      event("info", "run_waiting", { reason: "library_scan_active", action: "continue_after_scan" });
+      saved.waiting = true; return true;
+    });
+    return { paused: true, active: true };
+  }
+  function userFailed(state, settings, error) {
+    const user = state.users[state.userIndex], attempt = (state.attempts ?? 0) + 1;
+    if (attempt < MAX_USER_ATTEMPTS) {
+      rewind(state, saved => { saved.attempts = attempt; });
+      event("warn", "user_scan_retry", { user, reason: error.message, attempt, maximumAttempts: MAX_USER_ATTEMPTS });
+      return;
+    }
+    // A source/inventory failure must not later turn into a partial artist
+    // calculation. End this user's scan so the remaining users are processed.
+    if (!state.current) state.current = newCurrent(user, []);
+    state.current.complete = false; state.current.sourceErrors++; state.attempts = 0;
+    event("error", "user_scan_failed", { user, reason: error.message, action: "retry_next_run" });
+    finishUser(state, settings);
+    saveState(state);
+  }
+  function refresh(deadline = now() + BUDGET_MS, state = loadState(), chained = false) {
     const settings = readSettings(readConfig);
     if (!state.active) return { waiting: true };
-    if (!checkContext(state, settings)) return { cancelled: true };
+    if (!checkGrants(state, settings)) return { cancelled: true };
     if (measuredState !== state) measureState(state);
     let units = 0;
+    const completed = state.usersCompleted;
+    unsaved = true;
     try {
+      if (!checkScope(state)) return { cancelled: true };
+      assertNotScanning(state.current?.user ?? state.users[state.userIndex]);
+      state.waiting = false;
       while (state.active && units < settings.batch_size && (units === 0 || now() < deadline)) {
         reserveState(state, UNIT_GROWTH_BYTES);
         if (!state.current) beginUser(state);
@@ -973,48 +1062,61 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
           cancel(state, "calculation_or_safety_settings_changed"); break;
         }
       }
-      saveState(state);
+      // After a failure, save progress at once so that attempts count failures
+      // at the same position rather than over the whole run.
+      const retried = state.attempts > 0;
+      state.attempts = 0;
+      if (!chained || retried || !state.active || state.usersCompleted !== completed ||
+          now() >= deadline || now() - checkpointAt >= CHECKPOINT_MS) saveState(state);
     } catch (error) {
-      // A source/inventory failure must not later turn into a partial artist
-      // calculation. End the affected user's scan; the next run retries it.
-      if (state.current) {
-        state.current.complete = false; state.current.sourceErrors++;
-        event("error", "user_scan_failed", { user: state.current.user, reason: error.message, action: "retry_next_run" });
-        finishUser(state, settings);
-        saveState(state);
-      }
+      if (!state.active) throw error;
+      if (error.scannerActive) return waitForScanner(state);
+      userFailed(state, settings, error);
       throw error;
     }
     return { units, active: state.active };
   }
-  function recurringWorker(settings) {
-    call("scheduler_schedulerecurring", { cronExpression: `@every ${settings.batch_interval_seconds}s`,
-      payload: "worker", scheduleId: WORKER_ID });
+  function unschedule(scheduleId) {
+    try { call("scheduler_cancelschedule", { scheduleId }); return true; }
+    catch (error) { if (/schedule ID .* not found/.test(error.message)) return false; throw error; }
   }
-  function scheduleDaily(settings, replace = false) {
-    if (replace) {
-      try { call("scheduler_cancelschedule", { scheduleId: DAILY_ID }); }
-      catch (error) { if (!/schedule ID .* not found/.test(error.message)) throw error; }
-    }
+  function addSchedule(scheduleId, cronExpression, payload) {
+    try { call("scheduler_schedulerecurring", { cronExpression, payload, scheduleId }); return true; }
+    catch (error) { if (/schedule ID .* already exists/.test(error.message)) return false; throw error; }
+  }
+  function replaceSchedule(scheduleId, cronExpression, payload) {
+    if (addSchedule(scheduleId, cronExpression, payload)) return;
+    unschedule(scheduleId); addSchedule(scheduleId, cronExpression, payload);
+  }
+  function scheduleDaily(settings) {
     const [hour, minute] = settings.run_time_utc.split(":").map(Number);
-    call("scheduler_schedulerecurring", { cronExpression: `CRON_TZ=UTC ${minute} ${hour} * * *`, payload: "daily", scheduleId: DAILY_ID });
+    replaceSchedule(DAILY_ID, `CRON_TZ=UTC ${minute} ${hour} * * *`, "daily");
     put(SCHEDULE_KEY, settings.run_time_utc);
   }
   function initialize() {
     const settings = readSettings(readConfig);
-    scheduleDaily(settings); recurringWorker(settings);
+    // The worker comes first: it repeats every other step that fails here.
+    replaceSchedule(WORKER_ID, `@every ${settings.batch_interval_seconds}s`, "worker");
+    const step = (name, action) => {
+      try { action(); return true; }
+      catch (error) { event("error", "startup_step_failed", { step: name, reason: error.message, action: "worker_retries" }); return false; }
+    };
+    if (!step("daily_schedule", () => scheduleDaily(settings))) step("daily_schedule_marker", () => put(SCHEDULE_KEY, null));
     event("info", "enabled", { version: VERSION, runTimeUTC: settings.run_time_utc,
       dryRun: settings.dry_run, attribution: settings.artist_attribution, ...auditStatus(settings), callbackBudgetMs: BUDGET_MS });
-    if (!assignedUsers().length || !grantedLibraries().length) event("warn", "missing_grants", { action: "grant_users_and_libraries_then_save" });
+    step("grants", () => {
+      if (!assignedUsers().length || !grantedLibraries().length) event("warn", "missing_grants", { action: "grant_users_and_libraries_then_save" });
+    });
     // A settings save reloads the plugin. Capture the switch immediately so two
     // saves before the next worker tick cannot hide a round-trip change.
-    manualTrigger(settings);
+    step("manual_request", () => manualTrigger(settings));
   }
   function manualTrigger(settings) {
-    const saved = get(MANUAL_KEY);
-    if (saved !== null && typeof saved !== "boolean") throw Error("Invalid manual request state");
-    const wasRequested = saved === true;
-    if (wasRequested !== settings.run_now) {
+    const saved = record(MANUAL_KEY, value => typeof value === "boolean");
+    // The previous switch position is unknown: accept the current one as
+    // consumed instead of guessing that a scan was requested.
+    if (saved.damaged) { put(MANUAL_KEY, settings.run_now); return; }
+    if ((saved.value === true) !== settings.run_now) {
       // Both switch positions request work. Retain the consumed position across
       // reloads so saving unrelated settings or restarting cannot replay it.
       event("info", "manual_request", { ...startRun(), action: "consume_once", switchValue: settings.run_now });
@@ -1023,9 +1125,9 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
   }
   function triggers(settings) {
     manualTrigger(settings);
-    const request = get(DAILY_KEY), handled = get(HANDLED_KEY);
+    const validRequest = value => Number.isSafeInteger(value?.at) && value.at >= 0 && typeof value.signature === "string";
+    const request = record(DAILY_KEY, validRequest).value, handled = record(HANDLED_KEY, validRequest).value;
     if (request && JSON.stringify(request) !== JSON.stringify(handled)) {
-      if (!Number.isSafeInteger(request.at) || request.at < 0 || typeof request.signature !== "string") throw Error("Invalid daily request");
       const state = loadState();
       if (request.signature !== signature(settings)) event("warn", "daily_request_cancelled", { reason: "settings_changed" });
       else if (state.completedAt === null || state.completedAt < request.at) startRun();
@@ -1038,37 +1140,54 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
       put(DAILY_KEY, { at: now(), signature: signature(settings) });
       return { requested: true };
     }
+    if (input?.payload === "recover") {
+      // Still present long after any call must have ended: its owner was
+      // terminated. Release the lock; the next worker tick resumes the run.
+      unschedule(LOCK_ID);
+      event("warn", "worker_recovered", { reason: "previous_callback_did_not_finish", action: "resume_from_checkpoint" });
+      return { released: true };
+    }
     if (input?.payload !== "worker") throw Error("Unknown scheduler payload");
-    try { call("scheduler_cancelschedule", { scheduleId: WORKER_ID }); }
-    catch (error) { if (/schedule ID .* not found/.test(error.message)) return { busy: true }; throw error; }
-    const callbackStartedAt = now(), deadline = callbackStartedAt + BUDGET_MS;
-    try {
-      if (get(SCHEDULE_KEY) !== settings.run_time_utc) {
-        scheduleDaily(settings, true);
-        event("info", "schedule_updated", { runTimeUTC: settings.run_time_utc });
-      }
-      triggers(settings);
-      // Navidrome creates a fresh WASM instance per callback. Load/validate the
-      // persisted snapshot once, then reuse it across chained checkpoints.
-      const state = loadState();
-      let batches = 0, units = 0;
-      do {
-        const result = refresh(deadline, state);
-        if (result.waiting || result.cancelled) return { ...result, batches, units };
-        batches++; units += result.units;
-        if (!result.active) return { batches, units, active: false };
-      } while (now() < deadline);
-      const userPreflightSongs = state.current?.preflightSongs ?? 0;
-      event("info", "run_progress", { usersCompleted: state.usersCompleted, users: state.users.length,
-        user: state.current?.user ?? null, phase: state.current?.phase ?? "next_user",
-        scannedAlbums: state.current?.index ?? 0, verifiedAlbums: state.current?.verifyIndex ?? 0,
-        totalAlbums: state.current?.albums.length ?? 0, evaluatedArtists: state.current?.artistIndex ?? 0,
-        totalArtists: state.current?.artistIds.length ?? 0, batches, units,
-        preflightSongs: userPreflightSongs, preflightSongsScope: "user", userPreflightSongs,
-        runPreflightSongs: state.totals.preflightSongs + userPreflightSongs, ...snapshotMetrics(state),
-        callbackMs: Math.max(0, now() - callbackStartedAt) });
-      return { batches, units, active: true };
-    } finally { recurringWorker(settings); }
+    // Creating a schedule succeeds for exactly one caller, which makes it the
+    // lock between callbacks. The worker timer itself is never removed, so no
+    // failure or termination can leave the plugin without a timer.
+    if (!addSchedule(LOCK_ID, `@every ${LOCK_SECONDS}s`, "recover")) return { busy: true };
+    try { return work(settings); }
+    finally { unschedule(LOCK_ID); }
+  }
+  function work(settings) {
+    const callbackStartedAt = now();
+    if (record(SCHEDULE_KEY, value => typeof value === "string").value !== settings.run_time_utc) {
+      scheduleDaily(settings);
+      event("info", "schedule_updated", { runTimeUTC: settings.run_time_utc });
+    }
+    triggers(settings);
+    // Navidrome creates a fresh WASM instance per callback. Load/validate the
+    // persisted snapshot once, then reuse it across chained checkpoints.
+    const loadStartedAt = now(), loaded = loadState(), loadMs = Math.max(0, now() - loadStartedAt);
+    const state = restartAfterAccessChange(loaded, settings);
+    // Loading and saving a snapshot take about equally long. For very large
+    // libraries, stop early enough to save within the host's time limit.
+    const deadline = callbackStartedAt + Math.min(BUDGET_MS, HOST_LIMIT_MS - 5000 - 2 * loadMs);
+    checkpointAt = now();
+    let batches = 0, units = 0;
+    do {
+      const result = refresh(deadline, state, true);
+      if (result.waiting || result.cancelled || result.paused) return { ...result, batches, units };
+      batches++; units += result.units;
+      if (!result.active) return { batches, units, active: false };
+    } while (now() < deadline);
+    if (unsaved) saveState(state);
+    const userPreflightSongs = state.current?.preflightSongs ?? 0;
+    event("info", "run_progress", { usersCompleted: state.usersCompleted, users: state.users.length,
+      user: state.current?.user ?? null, phase: state.current?.phase ?? "next_user",
+      scannedAlbums: state.current?.index ?? 0, verifiedAlbums: state.current?.verifyIndex ?? 0,
+      totalAlbums: state.current?.albums.length ?? 0, evaluatedArtists: state.current?.artistIndex ?? 0,
+      totalArtists: state.current?.artistIds.length ?? 0, batches, units,
+      preflightSongs: userPreflightSongs, preflightSongsScope: "user", userPreflightSongs,
+      runPreflightSongs: state.totals.preflightSongs + userPreflightSongs, ...snapshotMetrics(state),
+      callbackMs: Math.max(0, now() - callbackStartedAt) });
+    return { batches, units, active: true };
   }
   return { initialize, startRun, refresh, onSchedule };
 }
@@ -1083,7 +1202,7 @@ function invokeHost(name, request) {
   } finally { if (output) output.free(); input.free(); }
 }
 function runtimePlugin() {
-  return createPlugin({ host: invokeHost, readConfig: key => Config.get(key), log: (level, message) => console[level](message) });
+  return createPlugin({ host: invokeHost, readConfig: cachedReader(key => Config.get(key)), log: (level, message) => console[level](message) });
 }
 function nd_on_init() { runtimePlugin().initialize(); return 0; }
 function nd_scheduler_callback() { runtimePlugin().onSchedule(JSON.parse(Host.inputString())); return 0; }
@@ -1093,4 +1212,4 @@ function automatic_ratings_calculate() {
 }
 module.exports = typeof Host === "undefined" ? { DEFAULTS, VERSION, NAME, readSettings, signature, calculateRating,
   validateAlbum, attributedSongs, fingerprint, emptyCounts, validCounts, decideRating, resolveOwner,
-  ownerKey, encode, decode, createPlugin } : { nd_on_init, nd_scheduler_callback, automatic_ratings_calculate };
+  ownerKey, encode, decode, cachedReader, createPlugin } : { nd_on_init, nd_scheduler_callback, automatic_ratings_calculate };

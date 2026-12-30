@@ -10,7 +10,7 @@ function run(command, args, options = {}) {
   const result = spawnSync(command, args, { cwd: root, stdio: "inherit", ...options });
   if (result.error) {
     console.error(`Could not run ${command}: ${result.error.message}`);
-    console.error("Install Extism JS compiler (extism-js) and Binaryen; see README.md.");
+    console.error("Install Extism JS compiler (extism-js) and Binaryen; see docs/DEVELOPMENT.md.");
     process.exit(1);
   }
   if (result.status !== 0) process.exit(result.status || 1);
