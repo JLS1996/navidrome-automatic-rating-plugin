@@ -58,7 +58,7 @@ test("a daily schedule that failed at startup is created by the worker", () => {
   h.make(config).initialize(); h.before = null;
   assert.equal(h.schedules.has(DAILY), false);
   tick(h, config);
-  assert.equal(h.schedules.get(DAILY).cronExpression, "CRON_TZ=UTC 0 3 * * *");
+  assert.equal(h.schedules.get(DAILY).cronExpression, "CRON_TZ=UTC 0 3 1 1 *");
 });
 
 test("a library scan postpones the run instead of failing users", () => {
@@ -189,7 +189,7 @@ test("usernames with quotes keep their ownership history visible to the precheck
   h.before = n => n === "kvstore_list" ? {} : undefined;
   h.run({ dry_run: false });
   assert.equal(h.events("user_summary")[0].skipped, false);
-  assert.equal(decode(h.storage.get(key)).manual, true);
+  assert.equal(decode(h.storage.get(key)).rating, null);
 });
 
 test("ownership of a username that differs only by letter case does not disable the shortcut", () => {

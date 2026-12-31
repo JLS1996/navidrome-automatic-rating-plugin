@@ -50,10 +50,10 @@ test("unmanaged ratings can be skipped, while ownership history retains full ove
     assert.deepEqual(h.writes,[]);
   }
 });
-test("skipping cannot lose a newly observed manual zero or interrupted write evidence",()=>{
+test("skipping cannot lose removed stars or interrupted write evidence",()=>{
   const h=fixture({users:[user]}),key=ownerKey(user,"album","album-a");
   h.storage.set(key,encode({version:1,rating:5,manual:false,pending:null}));h.run({dry_run:false});
-  assert.equal(summary(h).skipped,false);assert.equal(decode(h.storage.get(key)).manual,true);
+  assert.equal(summary(h).skipped,false);assert.equal(decode(h.storage.get(key)).rating,null);
   h.setRating(user,"album","album-a",5);h.trackRatings.set(JSON.stringify([user,"album-a-song-0"]),1);
   h.clock++;const p=h.make({dry_run:false});p.startRun();while(p.onSchedule({payload:"worker"}).active){}
   assert.equal(h.getRating(user,"album","album-a"),5);

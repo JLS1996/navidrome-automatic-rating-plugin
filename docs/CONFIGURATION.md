@@ -8,7 +8,7 @@ The settings have four tabs. The tables below use the configuration keys; Navidr
 
 | Tab | Contains |
 |---|---|
-| [General](images/settings-general.png) | Preview only, Scan now, daily time, artist credits |
+| [General](images/settings-general.png) | Preview only, Scan now, schedule, artist credits |
 | [Albums](images/settings-albums.png) | Album output, existing ratings, coverage, weights |
 | [Artists](images/settings-artists.png) | The same options for artists |
 | [Extra](images/settings-extra.png) | Performance and logging |
@@ -61,7 +61,11 @@ An item qualifies only when **both** its percentage and minimum-count requiremen
 | `album_minimum_rated_percent` | `30` | Percentage of an album's eligible songs that must have a contributing rating, from 0 to 100. |
 | `artist_minimum_rated_percent` | `30` | Percentage of an artist's eligible attributed songs that must have a contributing rating, from 0 to 100. |
 | `album_minimum_rated_songs` | `1` | Minimum contributing rated songs for an album, from 1 to 1,000,000. |
-| `artist_minimum_rated_songs` | `1` | Minimum contributing rated songs for an artist, from 1 to 1,000,000. |
+| `artist_minimum_rated_songs` | `3` | The same for an artist. An artist with fewer eligible songs needs all of them rated instead. |
+
+An artist with one or two songs can therefore still get a rating, while one rated song no longer decides the rating of an artist with ten. The album count has no such exception: raising it deliberately leaves short releases unrated.
+
+> Before v0.7.0, the artist default was 1. Navidrome's settings page stores every value when you save, so installations that have saved their settings keep **1**. Change it to 3 yourself if you want the new behaviour.
 
 The required count is `max(minimum count, ceil(eligible songs × percentage / 100))`. Eligible songs are all songs except rated songs with zero weight; contributing ratings have positive weight. With default weights, a ten-song album at 30% needs three rated songs, or five if you raise its minimum to five. A percentage of 0 still requires the minimum count.
 
@@ -81,32 +85,31 @@ Examples show only the settings to change; all other settings keep their configu
 
 ## Choose how much each star rating counts
 
-You can give songs with a particular rating more influence on the result. Weights are separate for albums and artists; each accepts a number from **0 to 10**, including decimals. Zero weights require **v0.3.0 or newer**.
+<img src="images/song-weights.png" alt="Choosing how songs count" width="480">
 
-| Settings | Defaults for 1★ through 5★ |
+**How should songs count?** is a separate choice for albums and artists:
+
+| Choice | Weights for 1★ to 5★ | One 5★ song and four 1★ songs give |
+|---|---|---|
+| Simple average (`simple`) | 1, 1, 1, 1, 1 | 2 stars |
+| Favour higher ratings (`favor_high`) | 1, 2, 3, 4, 5 | 3 stars |
+| Custom weights (`custom`, default) | Your own five numbers | Depends on your numbers |
+
+The custom numbers start at 1, 2, 3, 4, 5, so a new installation behaves exactly like *Favour higher ratings*. **Custom** is the default so that an update never replaces weights you chose earlier. The five number fields only appear, and only apply, while Custom is selected.
+
+Each custom weight accepts a number from **0 to 10**, including decimals.
+
+| Settings | Defaults |
 |---|---|
+| `album_weighting`, `artist_weighting` | `custom` |
 | `album_one_star_weight` … `album_five_star_weight` | `1, 2, 3, 4, 5` |
 | `artist_one_star_weight` … `artist_five_star_weight` | `1, 2, 3, 4, 5` |
-
-The defaults give higher-rated songs more influence. Set all five weights to the same positive value for a plain average. For example, to use a plain average for albums:
-
-```json
-{
-  "album_one_star_weight": 1,
-  "album_two_star_weight": 1,
-  "album_three_star_weight": 1,
-  "album_four_star_weight": 1,
-  "album_five_star_weight": 1
-}
-```
-
-Use the corresponding `artist_` settings for artists.
 
 The score is `sum(song stars × weight for those stars) / sum(weights)`, using contributing rated songs only. It rounds to the nearest star, with exact ties rounding up: **2.5 → 3**. One 5-star song and four 1-star songs give **3 stars** with default weights (`29/9`), or **2 stars** with equal weights (`9/5`). Longer albums contribute more songs.
 
 ### Exclude a star level
 
-Set a weight to **0** to exclude that star level from scoring and coverage. For example, exclude 1-star songs from both outputs:
+With **Custom weights**, set a weight to **0** to exclude that star level from scoring and coverage. For example, exclude 1-star songs from both outputs:
 
 ```json
 {
@@ -129,7 +132,9 @@ If every rated song is excluded, the item keeps its existing rating, including u
 | `album_clear_below_threshold`, `artist_clear_below_threshold` | `true` | Clear eligible ratings below coverage, or keep them with `false`. |
 | `dry_run` | `true` | Preview decisions; set `false` to apply them. |
 
-**Preserve** protects pre-existing nonzero ratings and detected manual overrides. It can rate an unrated item and continues to refresh ratings generated or adopted by this plugin. A detected manual edit, including clearing a rating to zero, stays protected until you choose replace.
+**Preserve** protects pre-existing nonzero ratings and detected manual overrides. It can rate an unrated item and continues to refresh ratings generated or adopted by this plugin. A rating you change by hand stays protected.
+
+**To hand one album or artist back to the plugin, remove its stars** in Navidrome. The next scan calculates it again. This also means an item with enough rated songs cannot be kept permanently unrated.
 
 **Replace** permits overwriting manual ratings and values from other plugins. With `dry_run=false`, matching calculated values are adopted without a rating write; eligible differences are overwritten. Later replace runs can overwrite manual edits too. Each change is validated before writing.
 
@@ -141,8 +146,16 @@ For a first run after another ratings plugin, see [migration and ownership](OPER
 
 | Setting | Default | What you can change |
 |---|---|---|
-| `run_time_utc` | `03:00` | Daily start time as `HH:MM` in **UTC**. Convert from your local time when setting it. |
+| `run_time_utc` | `03:00` | Start time as `HH:MM`, in the time zone below. (The key keeps its old name so that existing settings still work.) |
+| `time_zone` | `UTC` | Your time zone. Daylight saving is handled automatically. |
+| `run_frequency` | `daily` | `daily`, `every_12_hours`, `every_6_hours`, `every_3_hours`, or `hourly`, counted from the start time. |
 | `run_now` | `false` | **Scan now**: flip either way and save to request one scan. It normally starts within 10 seconds. |
+
+<img src="images/schedule.png" alt="Start time, time zone and how often to run" width="480">
+
+With a start time of 04:15 and *Every 6 hours*, scans start at 04:15, 10:15, 16:15, and 22:15. If the clocks skip the start time, that day's scan starts an hour later; if the time occurs twice, the scan runs once.
+
+The list covers common time zones. If your city is missing, choose one that always has the same time, or use UTC. The daylight saving rules are part of the plugin, so a future change in law needs a plugin update.
 
 For switch behavior and repeated requests, see [manual runs](OPERATIONS.md#schedule-and-manual-runs).
 
@@ -156,7 +169,7 @@ For switch behavior and repeated requests, see [manual runs](OPERATIONS.md#sched
 
 The unrated-user shortcut validates bulk data and existing ratings first. Ownership history, required clears, or uncertain data force a full scan. Skipped users receive `skipped:true` summaries with zero processed items.
 
-Batches share a budget of up to **20 seconds per callback**. Progress is saved about every 5 seconds and when a callback ends, so an interruption repeats only a little work. The budget shrinks when saving is slow, to stay below Navidrome's 30-second limit for plugin calls. Keep the defaults unless tuning a large library.
+Batches share a budget of up to **20 seconds per callback**. A callback stops just before the next worker tick, so work continues without a gap. Progress is saved at least 5 seconds apart, less often when saving is slow, and always when a callback ends. The budget shrinks when saving is slow, to stay below Navidrome's 30-second limit for plugin calls. Keep the defaults unless tuning a large library.
 
 There is no verified maximum song count, and very large libraries take disproportionately longer. Snapshot capacity is **24 MiB**, with **64 MB** total plugin storage. Use the progress logs to assess runtime and storage use for your catalogue. A small checkpoint after completion is not the active storage peak.
 
@@ -166,5 +179,7 @@ There is no verified maximum song count, and very large libraries take dispropor
 |---|---|---|
 | `detail_logging` | `debug` | `debug`: item records require server debug logging. `info`: show each item at info level. `off`: hide routine item records. Errors remain visible. |
 | `audit_logging` | `false` | Set true to capture source evidence for independent calculation checks. |
+
+The plain-language `Rating scan` lines always appear at info level.
 
 Keep `audit_logging=false` for normal daily use. Audit mode forces full scans for every user, bypasses the unrated-user precheck, and can substantially increase runtime and private log volume. See [monitoring and verification](OPERATIONS.md#monitoring-and-results) for summary counters, repeat-run checks, and local audits.

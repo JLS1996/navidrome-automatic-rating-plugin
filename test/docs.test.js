@@ -13,7 +13,8 @@ test("release notes describe the packaged version", () => {
 });
 test("documentation links, anchors and images exist, and no image is unused", () => {
   const used = new Set();
-  for (const file of files) for (const [, target] of read(file).matchAll(/\]\(([^)\s]+)\)/g)) {
+  for (const file of files) for (const [, link, image] of read(file).matchAll(/\]\(([^)\s]+)\)|<img src="([^"]+)"/g)) {
+    const target = link ?? image;
     if (/^https?:/.test(target)) continue;
     const [name, anchor] = target.split("#");
     const linked = name ? path.join(path.dirname(file), name) : file;

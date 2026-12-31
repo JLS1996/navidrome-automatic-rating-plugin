@@ -35,20 +35,30 @@ Updating? Follow the [upgrade steps](docs/OPERATIONS.md#upgrade); Navidrome turn
 > With **Preview only** turned off, this plugin changes and can clear album and artist ratings. Back up your Navidrome database first.
 
 1. Leave **Preview only** on. Flip **Scan now** and press **Save**.
-2. Read the `user_summary` and `run_summary` lines in the Navidrome log.
+2. Look for `Rating scan` in the Navidrome log. It tells you what would change:
+
+   ```text
+   Rating scan: Preview finished for anna in 2 s. No ratings were changed.
+   Rating scan: Albums: 1 would get a first rating, 2 would change, 4 already correct, 1 without enough rated songs.
+   Rating scan: Artists: 5 already correct.
+   Rating scan: Biggest changes: "Late Trains" 5★ → 2★, "Quiet Machines" 4★ → 3★.
+   ```
+
 3. Happy with the result? Turn **Preview only** off, flip **Scan now** again, and save.
 
-![The Scan now switch](docs/images/scan-now.png)
+<img src="docs/images/scan-now.png" alt="The Scan now switch" width="480">
 
-After that, it runs every day at 03:00 UTC. You can change the time.
+After that, it runs every day at 03:00 UTC. Pick your own time zone and start time, or let it run every few hours:
+
+<img src="docs/images/schedule.png" alt="Start time, time zone and how often to run" width="480">
 
 ## Settings worth knowing
 
 | Setting | Default |
 |---|---|
-| Ratings you set yourself | Kept (`Preserve`) |
-| Songs that must be rated | 30%, and at least 1 |
-| Weight of 1★ to 5★ songs | 1, 2, 3, 4, 5: higher ratings count more |
+| Ratings you set yourself | Kept (`Preserve`). Remove the stars to have them calculated again |
+| Songs that must be rated | 30%, and at least 1 per album or 3 per artist (all songs if the artist has fewer) |
+| How songs count | Higher ratings count more. A simple average or your own weights are possible |
 | Artist credits | Album artists |
 
 [See every setting, with pictures →](docs/CONFIGURATION.md)

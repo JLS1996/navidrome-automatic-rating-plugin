@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Technical reference](REFERENCE.md) · [Development](DEVELOPMENT.md)
 
-Audit for v0.6.0, December 2026, starting from v0.5.1. It covered the whole runtime, settings, build, tests, and documentation, plus the plugin host source of Navidrome 0.64.2, 0.65.0, and 0.66.0. An earlier audit of v0.3.0 is in the [file history](https://github.com/JLS1996/navidrome-automatic-rating-plugin/commits/main/docs/AUDIT.md).
+Full audit for v0.6.0, December 2026, starting from v0.5.1, with a [follow-up for v0.7.0](#changes-in-v070). It covered the whole runtime, settings, build, tests, and documentation, plus the plugin host source of Navidrome 0.64.2, 0.65.0, and 0.66.0. An earlier audit of v0.3.0 is in the [file history](https://github.com/JLS1996/navidrome-automatic-rating-plugin/commits/main/docs/AUDIT.md).
 
 ## Bugs found and fixed
 
@@ -22,11 +22,25 @@ Each was reproduced with a failing test before it was fixed.
 
 Documentation errors were corrected too, including a missing step: Navidrome turns a plugin off whenever its file changes, so it must be enabled again after an upgrade.
 
+## Changes in v0.7.0
+
+| Finding | Now |
+|---|---|
+| Most time per progress save was spent converting data in JavaScript, and settings were parsed again after every item. | Native conversion, fewer saves when they are expensive, and settings are parsed only when they change. |
+| A call often ended just after a worker tick, so work paused until the following one. | Calls end just before a tick. |
+| The time reserved for saving was estimated from the loading time. | The measured saving time is used as well. |
+
+Side by side on a copy of a real library with Navidrome 0.66.0, one preview took 40 seconds instead of 58 with v0.6.0, with the same counters. This is a single measurement; other servers will differ.
+
+Also checked: daily start times in every offered zone around the clock changes against an independent time zone database (in the source tests), and a scheduled local start on both Navidrome versions.
+
 ## What was checked
+
+These checks were made for v0.6.0. The source tests, compiled plugin, integration tests, and settings page were repeated for v0.7.0. The check on a copy of a real library and the deliberately hung call were repeated too: after a scan with writes, with and without a hung call, all album and artist ratings matched the separately written calculation and song ratings were unchanged.
 
 - Source tests, including 300 seeded random sequences of errors, lost responses, ended calls, and library scans. Every sequence must end with the same ratings as a run without failures.
 - The compiled plugin against simulated host functions, and a synthetic benchmark.
-- Official Navidrome 0.64.2 and 0.66.0 binaries: fresh installs on both, an upgrade from v0.4.1 on 0.64.2, and an upgrade from v0.5.1 on 0.66.0.
+- Official Navidrome 0.64.2 and 0.66.0 binaries: fresh installs on both, an upgrade from v0.4.1 on 0.64.2, and an upgrade from v0.5.1 on 0.66.0. For v0.7.0, also an upgrade from v0.6.0 on 0.66.0.
 - Navidrome 0.66.0 ending a deliberately hung call after 30 seconds, followed by automatic recovery. This was a manual check and is not part of CI.
 - The settings page in Chromium on both versions, including starting scans with the switch.
 - A copy of a real library on Navidrome 0.66.0: all album and artist ratings matched a separately written calculation, and song ratings were unchanged.
@@ -45,11 +59,12 @@ These checks show the tested behaviour. They do not guarantee every Navidrome ve
 
 - Navidrome has no atomic "change only if unchanged" operation for ratings. An edit made in the instant between the final check and the write can be overwritten.
 - Preserve mode cannot detect a manual edit to exactly the calculated value, or one changed back between scans.
-- A detected manual rating stays protected under `preserve`. To return it to automatic updates, run once with `replace`, which applies to every rating of that type.
+- Removing the stars always means "calculate again", so an album or artist with enough rated songs cannot be kept unrated while its output is on.
+- Time zone rules are built in. A change in law needs a plugin update.
 - An album or artist with no remaining songs keeps its last rating. This avoids clearing ratings when a library is temporarily unavailable. Switching artist credits can therefore leave old ratings on artists that no longer have credited songs.
 - Artist ratings are shared across libraries. Grant every library that should count.
 - The progress snapshot is limited to 24 MiB. A run that exceeds it stops with `storage_limit`.
-- A daily run missed while the server is offline is not made up.
+- A scheduled run missed while the server is offline is not made up.
 - If storage fails at the moment a write is abandoned, `write_intent_cleanup_failed` is logged and that item's ownership record may need review.
 
 ## Ideas, not implemented

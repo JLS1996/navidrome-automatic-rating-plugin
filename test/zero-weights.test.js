@@ -82,7 +82,7 @@ test("all-excluded owned and foreign ratings are skipped without clears, adoptio
 });
 test("excluded guest-only artists retain ratings in performing-artist mode",()=>{
   const h=fixture({users:[user]});h.setRating(user,"artist","guest-artist",4);
-  h.run({dry_run:false,rate_albums:false,artist_attribution:"performing_artist",artist_one_star_weight:0,artist_rating_policy:"replace"});
+  h.run({dry_run:false,rate_albums:false,artist_attribution:"performing_artist",artist_one_star_weight:0,artist_minimum_rated_songs:1,artist_rating_policy:"replace"});
   assert.equal(h.getRating(user,"artist","performer-one"),5);assert.equal(h.getRating(user,"artist","guest-artist"),4);
   const item=h.events("item").find(e=>e.id==="guest-artist");assert.equal(item.action,"skip_excluded");
   assert.equal(h.events("run_summary")[0].artists.quotaFailures,0);

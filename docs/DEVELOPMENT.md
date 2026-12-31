@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Technical reference](REFERENCE.md) · [Audit](AUDIT.md)
 
-The runtime is one file, [src/plugin.js](../src/plugin.js). `test/resilience.test.js` covers failure handling, and `test/faults.test.js` replays hundreds of seeded random failure sequences and checks that the final ratings match a run without failures.
+The runtime is one file, [src/plugin.js](../src/plugin.js). `test/resilience.test.js` covers failure handling, and `test/faults.test.js` replays hundreds of seeded random failure sequences and checks that the final ratings match a run without failures. `test/v07.test.js` covers schedules, time zones, weight choices, returned ratings, and the plain summary.
 
 ## Build
 
@@ -27,7 +27,7 @@ With `ffmpeg` and a checksum-verified official Navidrome 0.64.2 (10114574) or 0.
 python3 scripts/test-navidrome.py --navidrome /path/to/navidrome
 ```
 
-The script creates a new temporary library, generated music files, users, database, and plugin storage; it binds only to loopback and never accepts an existing server or data directory. Settings and repeated scan requests are saved through the authenticated native API without restarting the server. Unchanged saves and a later process restart must not replay consumed requests. It checks a custom-quota migration with matching and differing foreign ratings, then repeats it to verify zero writes, zero new adoptions, and unchanged annotation timestamps. Every run reconciles database rating/timestamp changes with summary write counts, including song isolation. It also checks manual edits (including zero), preserve/replace, clears, performing attribution, independent zero-weight exclusions, and unchanged music files. Excluded-only rated sources retain their values; genuinely unrated outputs can still clear. A seeded pending intent checks recovery after lost ownership finalization. Success removes the fixture; failure retains it for diagnosis. This tests a controlled installation, not writes on a user's production library.
+The script creates a new temporary library, generated music files, users, database, and plugin storage; it binds only to loopback and never accepts an existing server or data directory. Settings and repeated scan requests are saved through the authenticated native API without restarting the server. Unchanged saves and a later process restart must not replay consumed requests. It checks a custom-quota migration with matching and differing foreign ratings, then repeats it to verify zero writes, zero new adoptions, and unchanged annotation timestamps. Every run reconciles database rating/timestamp changes with summary write counts, including song isolation. It also checks manual ratings, ratings returned by removing their stars, the plain summary, and (on fresh installs) a start time in another time zone, preserve/replace, clears, performing attribution, independent zero-weight exclusions, and unchanged music files. Excluded-only rated sources retain their values; genuinely unrated outputs can still clear. A seeded pending intent checks recovery after lost ownership finalization. Success removes the fixture; failure retains it for diagnosis. This tests a controlled installation, not writes on a user's production library.
 
 ## Benchmark
 
