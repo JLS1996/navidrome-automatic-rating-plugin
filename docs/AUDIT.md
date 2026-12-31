@@ -36,7 +36,7 @@ Also checked: daily start times in every offered zone around the clock changes a
 
 ## What was checked
 
-These checks were made for v0.6.0. The source tests, compiled plugin, integration tests, and settings page were repeated for v0.7.0. The real library was checked again in preview mode: the number of new, changed, and unchanged ratings matched the separately written calculation. The deliberately hung call was not repeated.
+These checks were made for v0.6.0. The source tests, compiled plugin, integration tests, and settings page were repeated for v0.7.0. The check on a copy of a real library and the deliberately hung call were repeated too: after a scan with writes, with and without a hung call, all album and artist ratings matched the separately written calculation and song ratings were unchanged.
 
 - Source tests, including 300 seeded random sequences of errors, lost responses, ended calls, and library scans. Every sequence must end with the same ratings as a run without failures.
 - The compiled plugin against simulated host functions, and a synthetic benchmark.
