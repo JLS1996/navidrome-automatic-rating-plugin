@@ -92,7 +92,13 @@ test("ownership write intents recover successful writes and protect divergent ma
   assert.equal(resolveOwner(o,5).owner.rating,5);assert.equal(resolveOwner(o,5).recovered,true);
   assert.equal(resolveOwner(o,2).owner.rating,2);assert.equal(resolveOwner(o,2).owner.pending,null);
   assert.equal(resolveOwner(o,3).owner.manual,true);
-  assert.equal(resolveOwner({...o,pending:null},0).owner.manual,true);
+  assert.equal(resolveOwner({...o,pending:null},4).owner.manual,true);
+  const released={version:1,rating:null,manual:false,pending:null};
+  for(const owner of [{...o,pending:null},{...o,manual:true,pending:null},{...o,manual:true,pending:{before:0,target:5}},o])
+    assert.deepEqual(resolveOwner(owner,0).owner,released);
+  // A clear by the plugin itself stays managed.
+  assert.equal(resolveOwner({...o,pending:{before:2,target:0}},0).owner.rating,0);
+  assert.equal(resolveOwner({...o,rating:0,pending:null},0).owner.rating,0);
   assert.throws(()=>resolveOwner({rating:5},5),/Corrupt/);
 });
 test("state encoding supports Unicode and ownership keys enforce the host byte limit",()=>{

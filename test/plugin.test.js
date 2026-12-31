@@ -33,7 +33,7 @@ test("both outputs use songs independently and dry run leaves ratings and owners
 test("users with no song ratings get info summaries and no per-item info flood by default",()=>{
   const h=fixture();h.run();const empty=h.events("user_summary").find(e=>e.user==="example-unrated");
   assert.equal(empty.albums.updated,0);assert.equal(empty.albums.belowQuota,3);assert.equal(empty.artists.belowQuota,2);
-  assert.equal(h.logs.some(([level,line])=>level==="info"&&JSON.parse(line.slice(line.indexOf("{"))).event==="item"),false);
+  assert.equal(h.logs.some(([level,line])=>level==="info"&&line.includes("{")&&JSON.parse(line.slice(line.indexOf("{"))).event==="item"),false);
   assert.ok(h.logs.some(([level,line])=>level==="info"&&line.includes('"event":"user_summary"')));
 });
 test("detail logging can be promoted to info or disabled; item schema is stable across outcomes",()=>{
@@ -101,8 +101,8 @@ test("replace explicitly adopts matching existing ratings, including in a zero-w
   h.albums[0].songs[0].userRating=2;
   repeat(h,{dry_run:false});assert.equal(h.getRating(user,"album","album-a"),2);
 });
-test("observed manual edits, including clearing to zero, are sticky overrides in preserve mode",()=>{
-  for(const manual of [0,2]){
+test("observed manual ratings are sticky overrides in preserve mode",()=>{
+  for(const manual of [1,2]){
     const h=fixture(),config={dry_run:false};h.run(config);h.setRating(user,"album","album-a",manual);
     repeat(h,config);assert.equal(h.getRating(user,"album","album-a"),manual);
     assert.equal(decode(h.storage.get(ownerKey(user,"album","album-a"))).manual,true);
@@ -299,7 +299,7 @@ test("saved settings update the daily schedule and the worker interval",()=>{
   const h=fixture(),config={};const p=h.make(config);p.initialize();
   config.run_time_utc="18:42";config.batch_interval_seconds=15;
   h.schedules.clear();h.make(config).initialize(); // Saving settings reloads the plugin.
-  assert.equal(h.schedules.get("automatic-ratings-daily").cronExpression,"CRON_TZ=UTC 42 18 * * *");
+  assert.equal(h.schedules.get("automatic-ratings-daily").cronExpression,"CRON_TZ=UTC 42 18 1 1 *");
   assert.equal(h.schedules.get("automatic-ratings-worker").cronExpression,"@every 15s");
 });
 test("a lost write response is recovered from a pending intent without another write",()=>{
@@ -352,7 +352,7 @@ test("artist-only source failures do not emit uncounted album item events",()=>{
 test("blocked artist failures remain visible when routine item logging is off",()=>{
   const h=fixture({users:[user]});bodyMutation(h,"getAlbum",body=>{if(body.album.id==="album-a")body.album.songCount++;});
   h.run({dry_run:false,detail_logging:"off"});
-  const blocked=h.logs.filter(([,line])=>JSON.parse(line.slice(line.indexOf("{"))).action==="blocked");
+  const blocked=h.logs.filter(([,line])=>line.includes("{")&&JSON.parse(line.slice(line.indexOf("{"))).action==="blocked");
   assert.equal(blocked.length,counts(h).artists.failed);assert.ok(blocked.length>0);
   assert.ok(blocked.every(([level])=>level==="error"));
   assert.equal(h.writes.some(w=>w.kind==="artist"),false);
@@ -434,7 +434,8 @@ test("synthetic multi-page library with unrated users remains quiet at info and 
     assert.equal(summary.albums.processed,120);assert.equal(summary.artists.processed,13);
     assert.equal(summary.scannedSongs,840);assertCounts(summary.albums);assertCounts(summary.artists);
   }
-  assert.equal(h.logs.filter(([level])=>level==="info").length,5); // enable, start, two users, final run.
+  assert.equal(h.logs.filter(([level,line])=>level==="info"&&line.includes("{")).length,5); // enable, start, two users, final run.
+  assert.ok(h.logs.filter(([,line])=>line.startsWith("Rating scan: ")).length<=8);
   assert.equal(h.calls.some(c=>c.request.uri?.startsWith("setRating?")),false);
 });
 

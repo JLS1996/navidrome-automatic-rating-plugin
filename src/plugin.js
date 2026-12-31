@@ -1,6 +1,6 @@
 "use strict";
 
-const VERSION = "0.6.0";
+const VERSION = "0.7.0";
 const NAME = "navidrome-automatic-rating-plugin";
 const AUDIT_SOURCE_FORMAT = "structured_song_ratings_v1";
 // Keep the durable namespace and host export names compatible with existing installs.
@@ -29,15 +29,40 @@ const MAX_STATE_BYTES = 24 * 1024 * 1024;
 // entire snapshot for every target. Checkpoints reset this conservative bound.
 const UNIT_GROWTH_BYTES = 2048;
 const STAR_NAMES = ["one", "two", "three", "four", "five"];
+// The host offers no time zone data to plugins and its official container image
+// does not install any, so local start times are calculated here:
+// [standard offset from UTC in minutes, daylight saving rule].
+const ZONES = {
+  "UTC": [0], "Europe/London": [0, "eu"], "Europe/Lisbon": [0, "eu"], "Europe/Berlin": [60, "eu"], "Europe/Athens": [120, "eu"],
+  "Europe/Istanbul": [180], "Europe/Moscow": [180],
+  "Africa/Lagos": [60], "Africa/Johannesburg": [120], "Africa/Nairobi": [180],
+  "Asia/Dubai": [240], "Asia/Karachi": [300], "Asia/Kolkata": [330], "Asia/Dhaka": [360], "Asia/Bangkok": [420],
+  "Asia/Singapore": [480], "Asia/Tokyo": [540],
+  "Australia/Perth": [480], "Australia/Darwin": [570], "Australia/Adelaide": [570, "au"], "Australia/Brisbane": [600],
+  "Australia/Sydney": [600, "au"], "Pacific/Auckland": [720, "nz"],
+  "America/St_Johns": [-210, "us"], "America/Halifax": [-240, "us"], "America/New_York": [-300, "us"], "America/Chicago": [-360, "us"],
+  "America/Denver": [-420, "us"], "America/Phoenix": [-420], "America/Los_Angeles": [-480, "us"], "America/Anchorage": [-540, "us"],
+  "Pacific/Honolulu": [-600], "America/Mexico_City": [-360], "America/Bogota": [-300], "America/Sao_Paulo": [-180],
+};
+const FREQUENCIES = { daily: 24, every_12_hours: 12, every_6_hours: 6, every_3_hours: 3, hourly: 1 };
+const WEIGHTINGS = { simple: [1, 1, 1, 1, 1], favor_high: [1, 2, 3, 4, 5], custom: null };
+const CHOICES = { artist_attribution: ["album_artist", "performing_artist"], detail_logging: ["debug", "info", "off"],
+  album_rating_policy: ["preserve", "replace"], artist_rating_policy: ["preserve", "replace"],
+  album_weighting: Object.keys(WEIGHTINGS), artist_weighting: Object.keys(WEIGHTINGS),
+  time_zone: Object.keys(ZONES), run_frequency: Object.keys(FREQUENCIES) };
+const MINUTE_MS = 60000, DAY_MS = 1440 * MINUTE_MS;
 const DEFAULTS = {
   rate_albums: true, rate_artists: true, artist_attribution: "album_artist",
   album_rating_policy: "preserve", artist_rating_policy: "preserve",
   album_minimum_rated_percent: 30, artist_minimum_rated_percent: 30,
-  album_minimum_rated_songs: 1, artist_minimum_rated_songs: 1,
+  album_minimum_rated_songs: 1, artist_minimum_rated_songs: 3,
   album_clear_below_threshold: true, artist_clear_below_threshold: true,
-  dry_run: true, run_now: false, run_time_utc: "03:00",
+  dry_run: true, run_now: false, run_time_utc: "03:00", time_zone: "UTC", run_frequency: "daily",
   batch_size: 25, batch_interval_seconds: 10, detail_logging: "debug",
   skip_unrated_users: true, audit_logging: false,
+  // Navidrome's settings page stores defaults as soon as it is saved. A preset
+  // as default would silently replace weights chosen in an earlier version.
+  album_weighting: "custom", artist_weighting: "custom",
 };
 for (const kind of ["album", "artist"]) {
   STAR_NAMES.forEach((star, i) => { DEFAULTS[`${kind}_${star}_star_weight`] = i + 1; });
@@ -63,16 +88,17 @@ function readSettings(read) {
       }
       result[key] = value;
     } else if (key === "run_time_utc") {
-      if (typeof raw !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw)) throw Error("run_time_utc must be HH:MM UTC");
+      if (typeof raw !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(raw)) throw Error("run_time_utc must be HH:MM");
       result[key] = raw;
     } else {
-      const choices = key === "artist_attribution" ? ["album_artist", "performing_artist"] :
-        key === "detail_logging" ? ["debug", "info", "off"] : ["preserve", "replace"];
+      const choices = CHOICES[key];
       if (!choices.includes(raw)) throw Error(`${key} must be one of ${choices.join(", ")}`);
       result[key] = raw;
     }
   }
   for (const kind of ["album", "artist"]) {
+    // From here on, only the effective weights matter.
+    WEIGHTINGS[result[`${kind}_weighting`]]?.forEach((weight, i) => { result[`${kind}_${STAR_NAMES[i]}_star_weight`] = weight; });
     if (!STAR_NAMES.some(star => result[`${kind}_${star}_star_weight`] > 0)) {
       throw Error(`${kind} weights must include at least one positive value`);
     }
@@ -81,8 +107,49 @@ function readSettings(read) {
 }
 function signature(settings) {
   return JSON.stringify(Object.entries(settings).filter(([key]) => ![
-    "run_now", "run_time_utc", "batch_size", "batch_interval_seconds", "detail_logging",
+    "run_now", "run_time_utc", "time_zone", "run_frequency", "batch_size", "batch_interval_seconds", "detail_logging",
+    "album_weighting", "artist_weighting", // The effective weights are compared instead.
   ].includes(key)).sort(([a], [b]) => compare(a, b)));
+}
+function sunday(year, month, nth) {
+  // The nth Sunday of a month (from 0), or the last one for -1, at 00:00 UTC.
+  const first = nth < 0 ? new Date(Date.UTC(year, month + 1, 0)) : new Date(Date.UTC(year, month, 1));
+  return first.getTime() + (nth < 0 ? -first.getUTCDay() : (7 - first.getUTCDay()) % 7 + 7 * nth) * DAY_MS;
+}
+function daylightSaving(rule, standard, at) {
+  if (!rule) return false;
+  const year = new Date(at + standard * MINUTE_MS).getUTCFullYear();
+  // Changes at a local hour are expressed in standard time.
+  const local = (month, nth, hour) => sunday(year, month, nth) + (hour * 60 - standard) * MINUTE_MS;
+  if (rule === "eu") return at >= sunday(year, 2, -1) + 60 * MINUTE_MS && at < sunday(year, 9, -1) + 60 * MINUTE_MS;
+  if (rule === "us") return at >= local(2, 1, 2) && at < local(10, 0, 1);
+  return at < local(3, 0, 2) || at >= (rule === "nz" ? local(8, -1, 2) : local(9, 0, 2));
+}
+function nextOccurrence(minuteOfDay, [standard, rule], after) {
+  const today = Math.floor((after + standard * MINUTE_MS) / DAY_MS);
+  for (let day = today - 1; ; day++) {
+    let at = (day * 1440 + minuteOfDay - standard) * MINUTE_MS;
+    // A time skipped by daylight saving runs an hour later on that day.
+    if (daylightSaving(rule, standard, at) && daylightSaving(rule, standard, at - 60 * MINUTE_MS)) at -= 60 * MINUTE_MS;
+    if (at > after) return at;
+  }
+}
+function nextRun(settings, at) {
+  const [hour, minute] = settings.run_time_utc.split(":").map(Number), every = FREQUENCIES[settings.run_frequency];
+  // Do not replace a schedule in the moment it fires.
+  const after = at - MINUTE_MS;
+  let next = Infinity;
+  for (let slot = 0; slot < 24; slot += every) {
+    next = Math.min(next, nextOccurrence((hour + slot) % 24 * 60 + minute, ZONES[settings.time_zone], after));
+  }
+  return next;
+}
+// Only the next run is scheduled, by its exact date; the worker then schedules
+// the following one. A repeating UTC time would run twice or not at all on the
+// day of a daylight saving change.
+function scheduleExpression(settings, at) {
+  const next = new Date(nextRun(settings, at));
+  return `CRON_TZ=UTC ${next.getUTCMinutes()} ${next.getUTCHours()} ${next.getUTCDate()} ${next.getUTCMonth() + 1} *`;
 }
 // A plugin instance's configuration cannot change: saving settings reloads the
 // plugin. Each host read is slow enough to dominate a scan when repeated.
@@ -102,7 +169,8 @@ function starRating(value, omittedZero = false) {
   return value;
 }
 function emptyHistogram() { return [0, 0, 0, 0, 0, 0]; }
-function calculateRating(histogram, { minimumRatedPercent = 30, minimumRatedSongs = 1, weights = [1, 2, 3, 4, 5] } = {}) {
+function calculateRating(histogram, { minimumRatedPercent = 30, minimumRatedSongs = 1, weights = [1, 2, 3, 4, 5],
+  allSongsSuffice = false } = {}) {
   if (!Array.isArray(histogram) || histogram.length !== 6 ||
       histogram.some(n => !Number.isSafeInteger(n) || n < 0)) throw Error("Invalid song histogram");
   if (!Number.isInteger(minimumRatedPercent) || minimumRatedPercent < 0 || minimumRatedPercent > 100 ||
@@ -118,7 +186,8 @@ function calculateRating(histogram, { minimumRatedPercent = 30, minimumRatedSong
   const eligibleSongs = totalSongs - excludedSongs, contributingRatedSongs = ratedSongs - excludedSongs;
   // Split before multiplying so even safe-integer song counts keep an exact
   // percentage ceiling (the intermediate count * percent can exceed 2^53).
-  const requiredRatedSongs = Math.max(minimumRatedSongs,
+  const minimum = allSongsSuffice ? Math.min(minimumRatedSongs, Math.max(1, eligibleSongs)) : minimumRatedSongs;
+  const requiredRatedSongs = Math.max(minimum,
     Math.floor(eligibleSongs / 100) * minimumRatedPercent + Math.ceil((eligibleSongs % 100) * minimumRatedPercent / 100));
   const meetsThreshold = eligibleSongs > 0 && contributingRatedSongs >= requiredRatedSongs;
   let sum = 0, weight = 0;
@@ -161,7 +230,7 @@ function calculateRating(histogram, { minimumRatedPercent = 30, minimumRatedSong
 }
 function calculateFor(kind, histogram, settings) {
   return calculateRating(histogram, { minimumRatedPercent: settings[`${kind}_minimum_rated_percent`],
-    minimumRatedSongs: settings[`${kind}_minimum_rated_songs`],
+    minimumRatedSongs: settings[`${kind}_minimum_rated_songs`], allSongsSuffice: kind === "artist",
     weights: STAR_NAMES.map(star => settings[`${kind}_${star}_star_weight`]) });
 }
 function credits(value) {
@@ -219,8 +288,21 @@ function asciiJSON(value) {
   return JSON.stringify(value).replace(/[\u007f-\uffff]/g,
     ch => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`);
 }
-function encode(value) { return btoa(asciiJSON(value)); }
-function decode(value) { return JSON.parse(atob(value)); }
+// The runtime's btoa/atob are JavaScript loops, which took most of the time for
+// large snapshots. Its native converters are used where they exist.
+const NATIVE_BASE64 = typeof Host !== "undefined" && typeof Host.arrayBufferToBase64 === "function";
+function toBase64(ascii) {
+  return NATIVE_BASE64 && ascii ? Host.arrayBufferToBase64(new TextEncoder().encode(ascii).buffer) : btoa(ascii);
+}
+function fromBase64(value) {
+  if (NATIVE_BASE64) {
+    try { return new TextDecoder().decode(Host.base64ToArrayBuffer(value)); }
+    catch { /* atob reports a useful reason for damaged data. */ }
+  }
+  return atob(value);
+}
+function encode(value) { return toBase64(asciiJSON(value)); }
+function decode(value) { return JSON.parse(fromBase64(value)); }
 function ownerKey(user, kind, id) {
   // Host keys are limited to 256 UTF-8 bytes. Encode identifiers without leaking
   // them to any external service; unusually long keys fail before a rating write.
@@ -244,6 +326,10 @@ function resolveOwner(owner, current) {
       recovered = true;
     } else if (current === owner.pending.before) next.pending = null;
     else next = { version: 1, rating: null, manual: true, pending: null };
+  }
+  // No stars means "calculate this again", also after a manual rating.
+  if (current === 0 && (next.manual || next.rating > 0)) {
+    return { owner: { version: 1, rating: null, manual: false, pending: null }, recovered, manualOverride: false };
   }
   const manualOverride = next.manual || (next.rating !== null && current !== next.rating);
   if (manualOverride) next = { version: 1, rating: null, manual: true, pending: null };
@@ -269,9 +355,54 @@ function decideRating(result, current, owner, policy, clear) {
     reason: result.meetsThreshold ? "calculated_from_songs" : "below_quota" };
 }
 
+const REPORT_CHANGES = 5, REPORT_NAME = 80;
+function emptyReport() { return { albums: [0, 0, 0], artists: [0, 0, 0], changes: [] }; } // [first, changed, cleared]
+function validReport(report) {
+  const count = n => Number.isSafeInteger(n) && n >= 0;
+  return report && [report.albums, report.artists].every(x => Array.isArray(x) && x.length === 3 && x.every(count)) &&
+    Array.isArray(report.changes) && report.changes.length <= REPORT_CHANGES && report.changes.every(x => Array.isArray(x) &&
+      typeof x[0] === "string" && x[0].length <= REPORT_NAME && [x[1], x[2]].every(n => count(n) && n <= 5));
+}
+function recordChange(report, kind, name, from, to) {
+  report[`${kind}s`][from === 0 ? 0 : to === 0 ? 2 : 1]++;
+  if (from === 0) return;
+  // One line per summary: no line breaks, and no half of an emoji at the cut.
+  const text = name.replace(/[\u0000-\u001f\u007f]+/g, " ");
+  report.changes.push([text.length > REPORT_NAME ? text.slice(0, REPORT_NAME - 1).replace(/[\ud800-\udbff]$/, "") + "…" : text, from, to]);
+  report.changes.sort((a, b) => Math.abs(b[1] - b[2]) - Math.abs(a[1] - a[2]));
+  report.changes.length = Math.min(report.changes.length, REPORT_CHANGES);
+}
+function plainSummary(c, settings, elapsedMs) {
+  if (c.skipped) return [`No rated songs for ${c.user}, nothing to do.`];
+  const preview = settings.dry_run, seconds = Math.round(elapsedMs / 1000);
+  const time = seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+  const lines = [`${preview ? "Preview" : "Scan"} finished for ${c.user} in ${time}.${preview ? " No ratings were changed." : ""}`];
+  for (const kind of ["albums", "artists"]) if (settings[`rate_${kind}`]) {
+    const counts = c[`${kind}Summary`], [first, changed, cleared] = c.report[kind];
+    const parts = [[first, preview ? "would get a first rating" : "got a first rating"], [changed, preview ? "would change" : "changed"],
+      [cleared, preview ? "would be cleared" : "cleared"], [counts.unchanged, "already correct"], [counts.preserved, "protected"],
+      [counts.belowQuota, "without enough rated songs"], [counts.empty, "skipped"], [counts.failed, "not updated because of errors"]];
+    lines.push(`${kind === "albums" ? "Albums" : "Artists"}: ${parts.filter(([n]) => n).map(([n, text]) => `${n} ${text}`).join(", ") || "none found"}.`);
+  }
+  const stars = n => n ? `${n}★` : "unrated";
+  if (c.report.changes.length) lines.push(`Biggest changes: ${c.report.changes.map(([name, from, to]) =>
+    `"${name}" ${stars(from)} → ${stars(to)}`).join(", ")}.`);
+  if (!c.complete) lines.push(`Some songs could not be read${settings.rate_artists ? ", so artist ratings were left as they are" : ""}. The next scan tries again.`);
+  return lines;
+}
+
 function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now(), maxStateBytes = MAX_STATE_BYTES }) {
   let measuredState = null, reservedBytes = 0;
-  let metricsState = null, metrics = null, checkpointAt = -Infinity, unsaved = false;
+  let metricsState = null, metrics = null, checkpointAt = -Infinity, unsaved = false, saveMs = 0, configuration = null;
+  // Settings are checked after every item, but parsed only when they changed.
+  function currentConfiguration() {
+    const keys = Object.keys(DEFAULTS), raw = keys.map(key => readConfig(key));
+    if (!configuration || raw.some((value, i) => value !== configuration.raw[i])) {
+      const settings = readSettings(key => raw[keys.indexOf(key)]);
+      configuration = { raw, settings, signature: signature(settings) };
+    }
+    return configuration;
+  }
   function call(name, input = {}) {
     const response = host(name, input);
     if (!response || typeof response !== "object" || Array.isArray(response)) throw Error(`${name}: invalid response`);
@@ -359,10 +490,13 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
           reason: "snapshot_format_changed_ownership_retained" });
         state = freshState(); put(STATE_KEY, state); return state;
       }
+      // Checkpoints of earlier versions have no report yet.
+      if (state.current && !validReport(state.current.report)) state.current.report = emptyReport();
       if (state.version !== 3 || typeof state.active !== "boolean" || typeof state.signature !== "string" ||
           !Array.isArray(state.users) || state.users.some(u => !validId(u)) || !Array.isArray(state.grants) ||
           state.grants.some(id => !Number.isSafeInteger(id) || id < 1) ||
           !["undefined", "boolean"].includes(typeof state.waiting) || !["undefined", "boolean"].includes(typeof state.restart) ||
+          !(state.saveMs === undefined || Number.isSafeInteger(state.saveMs) && state.saveMs >= 0) ||
           !(state.attempts === undefined || Number.isSafeInteger(state.attempts) && state.attempts >= 0) ||
           !Number.isSafeInteger(state.userIndex) || state.userIndex < 0 || state.userIndex > state.users.length ||
           state.usersCompleted !== state.userIndex ||
@@ -471,10 +605,10 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
   }
   function saveState(state) {
     loadMetrics(state);
-    const json = asciiJSON(state);
+    const startedAt = now(), json = asciiJSON(state);
     if (json.length > maxStateBytes) storageLimit(state);
-    call("kvstore_set", { key: STATE_KEY, value: btoa(json) });
-    checkpointAt = now(); unsaved = false;
+    call("kvstore_set", { key: STATE_KEY, value: toBase64(json) });
+    checkpointAt = now(); saveMs = Math.max(0, checkpointAt - startedAt); state.saveMs = saveMs; unsaved = false;
     metrics.snapshotBytes = json.length; metrics.peakSnapshotBytes = Math.max(metrics.peakSnapshotBytes, json.length);
     metrics.peakReservedBytes = Math.max(metrics.peakReservedBytes, json.length);
     saveMetrics();
@@ -501,7 +635,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
     return state;
   }
   function startRun() {
-    const settings = readSettings(readConfig), sig = signature(settings);
+    const { settings, signature: sig } = currentConfiguration();
     let state = loadState();
     if (state.active && state.signature === sig) return { alreadyRunning: true };
     if (state.active) cancel(state, "calculation_or_safety_settings_changed");
@@ -519,7 +653,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
     saveState(state);
     event("info", "run_started", { users: users.length, libraries: grants.length,
       ...auditStatus(settings), dryRun: settings.dry_run });
-    if (settings.audit_logging) event("info", "audit_config", { settings, sourceFormat: AUDIT_SOURCE_FORMAT });
+    if (settings.audit_logging) event("info", "audit_config", { settings, sourceFormat: AUDIT_SOURCE_FORMAT, calculationRules: 2 });
     return { started: true };
   }
   function checkGrants(state, settings) {
@@ -543,7 +677,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
       sourceErrors: 0, scannedSongs: 0, ratedSongs: 0, sourceVerified: false, preflightSongs: 0,
       preflight: null, skipped: false, skipReason: null, sourceReadMode: "album",
       sourceReadStartedAt: null, sourceReadCompletedAt: null, sourceVerifiedAt: null,
-      albumsSummary: emptyCounts(), artistsSummary: emptyCounts() };
+      albumsSummary: emptyCounts(), artistsSummary: emptyCounts(), report: emptyReport() };
   }
   function beginUser(state) {
     const user = state.users[state.userIndex];
@@ -557,12 +691,15 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
     // Measure/checkpoint the full working state before discarding it. The small
     // completed checkpoint must not be mistaken for the active snapshot peak.
     saveState(state);
+    const elapsedMs = Math.max(0, now() - c.startedAt);
+    // Plain sentences for people; the JSON events are for tools and support.
+    for (const line of plainSummary(c, settings, elapsedMs)) log("info", `Rating scan: ${line}`);
     event("info", "user_summary", { user: c.user, albums: c.albumsSummary, artists: c.artistsSummary,
       sourceErrors: c.sourceErrors, sourceComplete: c.complete, scannedSongs: c.scannedSongs,
       ratedSongs: c.ratedSongs, sourceVerified: c.sourceVerified, ...sourceTimes(c),
       skipped: c.skipped, skipReason: c.skipReason, preflightSongs: c.preflightSongs, preflightSongsScope: "user",
       ...auditStatus(settings), ...snapshotMetrics(state),
-      dryRun: settings.dry_run, elapsedMs: Math.max(0, now() - c.startedAt) });
+      dryRun: settings.dry_run, elapsedMs });
     addCounts(state.totals.albums, c.albumsSummary); addCounts(state.totals.artists, c.artistsSummary);
     state.totals.sourceErrors += c.sourceErrors; state.totals.scannedSongs += c.scannedSongs;
     state.totals.ratedSongs += c.ratedSongs;
@@ -783,7 +920,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
       } catch (error) { fallbackPreflight(c, error.message); }
       return;
     }
-    if (!checkContext(state, readSettings(readConfig))) return;
+    if (!checkContext(state, currentConfiguration().settings)) return;
     assertNotScanning(c.user);
     c.skipped = true; c.skipReason = "no_rated_songs_or_eligible_clears"; c.scannedSongs = f.scannedSongs;
     c.sourceReadMode = "song_pages"; c.sourceReadStartedAt = f.readStartedAt; c.sourceReadCompletedAt = f.readCompletedAt;
@@ -848,7 +985,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
         // Intent persistence can take time. Re-read the target (and album
         // source) afterward, then keep context/scanner checks closest to writes.
         if (intentKey && fresh() !== current) throw Error("Rating changed concurrently; deferred");
-        if (!checkContext(state, readSettings(readConfig))) throw Error("Scan context changed; deferred");
+        if (!checkContext(state, currentConfiguration().settings)) throw Error("Scan context changed; deferred");
         assertNotScanning(c.user);
         if (decision.outcome === "updated") {
           writeAttempted = true;
@@ -878,6 +1015,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
       return;
     }
     countOutcome(summary, result, decision, manualOverride, adopted);
+    if (decision.outcome === "updated") recordChange(c.report, kind, item.name, current, decision.target);
     itemEvent(kind, item, c, result, current, decision, settings);
   }
   function scanAlbum(state, settings) {
@@ -1033,7 +1171,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
     saveState(state);
   }
   function refresh(deadline = now() + BUDGET_MS, state = loadState(), chained = false) {
-    const settings = readSettings(readConfig);
+    const settings = currentConfiguration().settings;
     if (!state.active) return { waiting: true };
     if (!checkGrants(state, settings)) return { cancelled: true };
     if (measuredState !== state) measureState(state);
@@ -1058,7 +1196,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
         else if (c.phase === "verify") verifySource(state, settings);
         else processArtist(state, settings);
         units++;
-        if (state.active && state.signature !== signature(readSettings(readConfig))) {
+        if (state.active && state.signature !== currentConfiguration().signature) {
           cancel(state, "calculation_or_safety_settings_changed"); break;
         }
       }
@@ -1067,7 +1205,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
       const retried = state.attempts > 0;
       state.attempts = 0;
       if (!chained || retried || !state.active || state.usersCompleted !== completed ||
-          now() >= deadline || now() - checkpointAt >= CHECKPOINT_MS) saveState(state);
+          now() >= deadline || now() - checkpointAt >= Math.max(CHECKPOINT_MS, 10 * saveMs)) saveState(state);
     } catch (error) {
       if (!state.active) throw error;
       if (error.scannerActive) return waitForScanner(state);
@@ -1088,13 +1226,17 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
     if (addSchedule(scheduleId, cronExpression, payload)) return;
     unschedule(scheduleId); addSchedule(scheduleId, cronExpression, payload);
   }
+  function scheduleInfo(settings) {
+    return { runTime: settings.run_time_utc, timeZone: settings.time_zone, frequency: settings.run_frequency,
+      nextRun: new Date(nextRun(settings, now())).toISOString() };
+  }
   function scheduleDaily(settings) {
-    const [hour, minute] = settings.run_time_utc.split(":").map(Number);
-    replaceSchedule(DAILY_ID, `CRON_TZ=UTC ${minute} ${hour} * * *`, "daily");
-    put(SCHEDULE_KEY, settings.run_time_utc);
+    const expression = scheduleExpression(settings, now());
+    replaceSchedule(DAILY_ID, expression, "daily");
+    put(SCHEDULE_KEY, expression);
   }
   function initialize() {
-    const settings = readSettings(readConfig);
+    const settings = currentConfiguration().settings;
     // The worker comes first: it repeats every other step that fails here.
     replaceSchedule(WORKER_ID, `@every ${settings.batch_interval_seconds}s`, "worker");
     const step = (name, action) => {
@@ -1102,7 +1244,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
       catch (error) { event("error", "startup_step_failed", { step: name, reason: error.message, action: "worker_retries" }); return false; }
     };
     if (!step("daily_schedule", () => scheduleDaily(settings))) step("daily_schedule_marker", () => put(SCHEDULE_KEY, null));
-    event("info", "enabled", { version: VERSION, runTimeUTC: settings.run_time_utc,
+    event("info", "enabled", { version: VERSION, ...scheduleInfo(settings),
       dryRun: settings.dry_run, attribution: settings.artist_attribution, ...auditStatus(settings), callbackBudgetMs: BUDGET_MS });
     step("grants", () => {
       if (!assignedUsers().length || !grantedLibraries().length) event("warn", "missing_grants", { action: "grant_users_and_libraries_then_save" });
@@ -1135,7 +1277,7 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
     }
   }
   function onSchedule(input) {
-    const settings = readSettings(readConfig);
+    const settings = currentConfiguration().settings;
     if (input?.payload === "daily") {
       put(DAILY_KEY, { at: now(), signature: signature(settings) });
       return { requested: true };
@@ -1157,26 +1299,32 @@ function createPlugin({ host, readConfig, log = () => {}, now = () => Date.now()
   }
   function work(settings) {
     const callbackStartedAt = now();
-    if (record(SCHEDULE_KEY, value => typeof value === "string").value !== settings.run_time_utc) {
+    if (record(SCHEDULE_KEY, value => typeof value === "string").value !== scheduleExpression(settings, callbackStartedAt)) {
       scheduleDaily(settings);
-      event("info", "schedule_updated", { runTimeUTC: settings.run_time_utc });
+      event("info", "schedule_updated", scheduleInfo(settings));
     }
     triggers(settings);
     // Navidrome creates a fresh WASM instance per callback. Load/validate the
     // persisted snapshot once, then reuse it across chained checkpoints.
     const loadStartedAt = now(), loaded = loadState(), loadMs = Math.max(0, now() - loadStartedAt);
     const state = restartAfterAccessChange(loaded, settings);
-    // Loading and saving a snapshot take about equally long. For very large
-    // libraries, stop early enough to save within the host's time limit.
-    const deadline = callbackStartedAt + Math.min(BUDGET_MS, HOST_LIMIT_MS - 5000 - 2 * loadMs);
+    saveMs = state.saveMs ?? 0;
+    // Finish, including the final save, just before a worker tick, so that the
+    // next call starts right away instead of a whole interval later. For very
+    // large libraries, stop early enough to save within the host's time limit.
+    const interval = settings.batch_interval_seconds * 1000, ticks = Math.floor(BUDGET_MS / interval) * interval;
+    const deadline = () => {
+      const cost = Math.max(loadMs, saveMs);
+      return callbackStartedAt + Math.min(ticks ? ticks - 1000 - cost : BUDGET_MS, HOST_LIMIT_MS - 5000 - 2 * cost);
+    };
     checkpointAt = now();
     let batches = 0, units = 0;
     do {
-      const result = refresh(deadline, state, true);
+      const result = refresh(deadline(), state, true);
       if (result.waiting || result.cancelled || result.paused) return { ...result, batches, units };
       batches++; units += result.units;
       if (!result.active) return { batches, units, active: false };
-    } while (now() < deadline);
+    } while (now() < deadline());
     if (unsaved) saveState(state);
     const userPreflightSongs = state.current?.preflightSongs ?? 0;
     event("info", "run_progress", { usersCompleted: state.usersCompleted, users: state.users.length,
@@ -1212,4 +1360,4 @@ function automatic_ratings_calculate() {
 }
 module.exports = typeof Host === "undefined" ? { DEFAULTS, VERSION, NAME, readSettings, signature, calculateRating,
   validateAlbum, attributedSongs, fingerprint, emptyCounts, validCounts, decideRating, resolveOwner,
-  ownerKey, encode, decode, cachedReader, createPlugin } : { nd_on_init, nd_scheduler_callback, automatic_ratings_calculate };
+  ownerKey, encode, decode, cachedReader, calculateFor, ZONES, FREQUENCIES, scheduleExpression, createPlugin } : { nd_on_init, nd_scheduler_callback, automatic_ratings_calculate };

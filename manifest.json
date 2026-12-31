@@ -1,7 +1,7 @@
 {
   "name": "navidrome-automatic-rating-plugin",
   "author": "navidrome-automatic-rating-plugin contributors",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Generate per-user album and artist ratings independently from user-rated songs.",
   "website": "https://github.com/JLS1996/navidrome-automatic-rating-plugin",
   "permissions": {
@@ -16,7 +16,7 @@
       "filesystem": false
     },
     "scheduler": {
-      "reason": "Run daily and serialize bounded continuation callbacks."
+      "reason": "Run on schedule and serialize bounded continuation callbacks."
     },
     "kvstore": {
       "reason": "Persist source snapshots, checkpoints, summaries, and rating ownership with write intents.",
@@ -185,10 +185,10 @@
         "artist_minimum_rated_songs": {
           "type": "integer",
           "title": "Minimum rated songs (count)",
-          "default": 1,
+          "default": 3,
           "minimum": 1,
           "maximum": 1000000,
-          "description": "Required number of rated songs with positive weight (1–1,000,000)."
+          "description": "Rated songs needed, or all songs if the artist has fewer (1–1,000,000)."
         },
         "artist_one_star_weight": {
           "type": "number",
@@ -232,10 +232,10 @@
         },
         "run_time_utc": {
           "type": "string",
-          "title": "Daily start time (UTC)",
+          "title": "Start time",
           "default": "03:00",
           "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$",
-          "description": "Daily start time in 24-hour UTC, written as HH:MM."
+          "description": "24-hour time in the time zone below, written as HH:MM."
         },
         "run_now": {
           "type": "boolean",
@@ -276,6 +276,220 @@
             {
               "const": "off",
               "title": "Off (summaries and errors only)"
+            }
+          ]
+        },
+        "time_zone": {
+          "type": "string",
+          "title": "Time zone",
+          "default": "UTC",
+          "oneOf": [
+            {
+              "const": "UTC",
+              "title": "UTC"
+            },
+            {
+              "const": "Europe/London",
+              "title": "London, Dublin"
+            },
+            {
+              "const": "Europe/Lisbon",
+              "title": "Lisbon"
+            },
+            {
+              "const": "Europe/Berlin",
+              "title": "Berlin, Paris, Rome, Madrid, Amsterdam, Vienna, Zurich, Stockholm, Warsaw"
+            },
+            {
+              "const": "Europe/Athens",
+              "title": "Athens, Helsinki, Bucharest, Kyiv"
+            },
+            {
+              "const": "Europe/Istanbul",
+              "title": "Istanbul"
+            },
+            {
+              "const": "Europe/Moscow",
+              "title": "Moscow"
+            },
+            {
+              "const": "Africa/Lagos",
+              "title": "Lagos"
+            },
+            {
+              "const": "Africa/Johannesburg",
+              "title": "Johannesburg"
+            },
+            {
+              "const": "Africa/Nairobi",
+              "title": "Nairobi"
+            },
+            {
+              "const": "Asia/Dubai",
+              "title": "Dubai"
+            },
+            {
+              "const": "Asia/Karachi",
+              "title": "Karachi"
+            },
+            {
+              "const": "Asia/Kolkata",
+              "title": "India"
+            },
+            {
+              "const": "Asia/Dhaka",
+              "title": "Dhaka"
+            },
+            {
+              "const": "Asia/Bangkok",
+              "title": "Bangkok, Jakarta, Ho Chi Minh City"
+            },
+            {
+              "const": "Asia/Singapore",
+              "title": "Singapore, Beijing, Hong Kong, Taipei, Manila"
+            },
+            {
+              "const": "Asia/Tokyo",
+              "title": "Tokyo, Seoul"
+            },
+            {
+              "const": "Australia/Perth",
+              "title": "Perth"
+            },
+            {
+              "const": "Australia/Darwin",
+              "title": "Darwin"
+            },
+            {
+              "const": "Australia/Adelaide",
+              "title": "Adelaide"
+            },
+            {
+              "const": "Australia/Brisbane",
+              "title": "Brisbane"
+            },
+            {
+              "const": "Australia/Sydney",
+              "title": "Sydney, Melbourne, Canberra, Hobart"
+            },
+            {
+              "const": "Pacific/Auckland",
+              "title": "Auckland"
+            },
+            {
+              "const": "America/St_Johns",
+              "title": "St. John's"
+            },
+            {
+              "const": "America/Halifax",
+              "title": "Halifax"
+            },
+            {
+              "const": "America/New_York",
+              "title": "New York, Toronto (Eastern)"
+            },
+            {
+              "const": "America/Chicago",
+              "title": "Chicago, Winnipeg (Central)"
+            },
+            {
+              "const": "America/Denver",
+              "title": "Denver (Mountain)"
+            },
+            {
+              "const": "America/Phoenix",
+              "title": "Phoenix"
+            },
+            {
+              "const": "America/Los_Angeles",
+              "title": "Los Angeles (Pacific)"
+            },
+            {
+              "const": "America/Anchorage",
+              "title": "Anchorage"
+            },
+            {
+              "const": "Pacific/Honolulu",
+              "title": "Honolulu"
+            },
+            {
+              "const": "America/Mexico_City",
+              "title": "Mexico City"
+            },
+            {
+              "const": "America/Bogota",
+              "title": "Bogotá, Lima"
+            },
+            {
+              "const": "America/Sao_Paulo",
+              "title": "São Paulo, Buenos Aires"
+            }
+          ],
+          "description": "Daylight saving is handled automatically."
+        },
+        "run_frequency": {
+          "type": "string",
+          "title": "How often",
+          "default": "daily",
+          "oneOf": [
+            {
+              "const": "daily",
+              "title": "Once a day"
+            },
+            {
+              "const": "every_12_hours",
+              "title": "Every 12 hours"
+            },
+            {
+              "const": "every_6_hours",
+              "title": "Every 6 hours"
+            },
+            {
+              "const": "every_3_hours",
+              "title": "Every 3 hours"
+            },
+            {
+              "const": "hourly",
+              "title": "Every hour"
+            }
+          ],
+          "description": "Counted from the start time."
+        },
+        "album_weighting": {
+          "type": "string",
+          "title": "How should songs count?",
+          "default": "custom",
+          "oneOf": [
+            {
+              "const": "simple",
+              "title": "Simple average"
+            },
+            {
+              "const": "favor_high",
+              "title": "Favour higher ratings"
+            },
+            {
+              "const": "custom",
+              "title": "Custom weights"
+            }
+          ]
+        },
+        "artist_weighting": {
+          "type": "string",
+          "title": "How should songs count?",
+          "default": "custom",
+          "oneOf": [
+            {
+              "const": "simple",
+              "title": "Simple average"
+            },
+            {
+              "const": "favor_high",
+              "title": "Favour higher ratings"
+            },
+            {
+              "const": "custom",
+              "title": "Custom weights"
             }
           ]
         }
@@ -385,7 +599,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -393,11 +607,11 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
-                      "text": "Review user_summary and run_summary in the logs first. Song ratings and music files are never changed."
+                      "text": "Look for \"Rating scan\" in the Navidrome log to see the result. Song ratings and music files are never changed."
                     }
                   ]
                 }
@@ -423,7 +637,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -431,7 +645,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -453,16 +667,24 @@
                       "scope": "#/properties/run_time_utc"
                     },
                     {
-                      "type": "Label",
-                      "text": "For example, 03:00 means 03:00 UTC every day. Convert from your local time; UTC does not follow daylight saving time."
+                      "type": "Control",
+                      "scope": "#/properties/time_zone"
+                    },
+                    {
+                      "type": "Control",
+                      "scope": "#/properties/run_frequency"
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": "Your city is not listed? Choose one that always has the same time as you, or use UTC."
                     },
                     {
                       "type": "Label",
-                      "text": "Saving a new time updates the daily schedule. A daily run missed while the server is offline is not replayed."
+                      "text": " "
+                    },
+                    {
+                      "type": "Label",
+                      "text": "A run missed while the server is offline is not made up."
                     }
                   ]
                 }
@@ -485,7 +707,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -493,7 +715,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -526,7 +748,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -534,7 +756,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -557,11 +779,11 @@
                     },
                     {
                       "type": "Label",
-                      "text": "Preserve: protect pre-existing ratings and detected manual edits, including manual clears. Ratings managed by this plugin keep updating."
+                      "text": "Preserve: protect ratings that existed before and ratings you change by hand. Ratings managed by this plugin keep updating. To hand one album back to the plugin, remove its stars."
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -569,7 +791,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -596,7 +818,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -604,7 +826,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Control",
@@ -616,7 +838,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -624,7 +846,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Control",
@@ -636,7 +858,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -644,7 +866,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -662,48 +884,84 @@
                   "type": "VerticalLayout",
                   "elements": [
                     {
-                      "type": "Label",
-                      "text": "Higher weights give that star level more influence in the average."
-                    },
-                    {
-                      "type": "Label",
-                      "text": "\u00a0"
-                    },
-                    {
-                      "type": "Label",
-                      "text": "Use 1 for every tier for a simple average. The defaults 1, 2, 3, 4, 5 favor higher-rated songs."
-                    },
-                    {
-                      "type": "Label",
-                      "text": "\u00a0"
-                    },
-                    {
                       "type": "Control",
-                      "scope": "#/properties/album_one_star_weight"
-                    },
-                    {
-                      "type": "Control",
-                      "scope": "#/properties/album_two_star_weight"
-                    },
-                    {
-                      "type": "Control",
-                      "scope": "#/properties/album_three_star_weight"
-                    },
-                    {
-                      "type": "Control",
-                      "scope": "#/properties/album_four_star_weight"
-                    },
-                    {
-                      "type": "Control",
-                      "scope": "#/properties/album_five_star_weight"
+                      "scope": "#/properties/album_weighting"
                     },
                     {
                       "type": "Label",
-                      "text": "A weight of 0 excludes those songs from both scoring and coverage. Keep at least one weight positive."
+                      "text": "Every rated song counts the same. Example: one 5-star song and four 1-star songs give 2 stars.",
+                      "rule": {
+                        "effect": "SHOW",
+                        "condition": {
+                          "scope": "#/properties/album_weighting",
+                          "schema": {
+                            "const": "simple"
+                          }
+                        }
+                      }
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": "Songs you love count more than songs you dislike. Example: one 5-star song and four 1-star songs give 3 stars.",
+                      "rule": {
+                        "effect": "SHOW",
+                        "condition": {
+                          "scope": "#/properties/album_weighting",
+                          "schema": {
+                            "const": "favor_high"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "VerticalLayout",
+                      "rule": {
+                        "effect": "SHOW",
+                        "condition": {
+                          "scope": "#/properties/album_weighting",
+                          "schema": {
+                            "const": "custom"
+                          }
+                        }
+                      },
+                      "elements": [
+                        {
+                          "type": "Label",
+                          "text": "Higher weights give that star level more influence. The defaults 1, 2, 3, 4, 5 are the same as Favour higher ratings: one 5-star song and four 1-star songs give 3 stars."
+                        },
+                        {
+                          "type": "Label",
+                          "text": " "
+                        },
+                        {
+                          "type": "Control",
+                          "scope": "#/properties/album_one_star_weight"
+                        },
+                        {
+                          "type": "Control",
+                          "scope": "#/properties/album_two_star_weight"
+                        },
+                        {
+                          "type": "Control",
+                          "scope": "#/properties/album_three_star_weight"
+                        },
+                        {
+                          "type": "Control",
+                          "scope": "#/properties/album_four_star_weight"
+                        },
+                        {
+                          "type": "Control",
+                          "scope": "#/properties/album_five_star_weight"
+                        },
+                        {
+                          "type": "Label",
+                          "text": "A weight of 0 excludes those songs from both scoring and coverage. Keep at least one weight positive."
+                        }
+                      ]
+                    },
+                    {
+                      "type": "Label",
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -736,7 +994,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -744,7 +1002,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -767,11 +1025,11 @@
                     },
                     {
                       "type": "Label",
-                      "text": "Preserve: protect pre-existing ratings and detected manual edits, including manual clears. Ratings managed by this plugin keep updating."
+                      "text": "Preserve: protect ratings that existed before and ratings you change by hand. Ratings managed by this plugin keep updating. To hand one artist back to the plugin, remove its stars."
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -779,7 +1037,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -806,7 +1064,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -814,7 +1072,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Control",
@@ -822,11 +1080,11 @@
                     },
                     {
                       "type": "Label",
-                      "text": "Both limits apply: the plugin uses the larger of this count and the count required by the percentage."
+                      "text": "Both limits apply. An artist with fewer songs than this count needs all of them rated."
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -834,7 +1092,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Control",
@@ -846,7 +1104,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -854,7 +1112,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -872,48 +1130,84 @@
                   "type": "VerticalLayout",
                   "elements": [
                     {
-                      "type": "Label",
-                      "text": "Higher weights give that star level more influence in the average."
-                    },
-                    {
-                      "type": "Label",
-                      "text": "\u00a0"
-                    },
-                    {
-                      "type": "Label",
-                      "text": "Use 1 for every tier for a simple average. The defaults 1, 2, 3, 4, 5 favor higher-rated songs."
-                    },
-                    {
-                      "type": "Label",
-                      "text": "\u00a0"
-                    },
-                    {
                       "type": "Control",
-                      "scope": "#/properties/artist_one_star_weight"
-                    },
-                    {
-                      "type": "Control",
-                      "scope": "#/properties/artist_two_star_weight"
-                    },
-                    {
-                      "type": "Control",
-                      "scope": "#/properties/artist_three_star_weight"
-                    },
-                    {
-                      "type": "Control",
-                      "scope": "#/properties/artist_four_star_weight"
-                    },
-                    {
-                      "type": "Control",
-                      "scope": "#/properties/artist_five_star_weight"
+                      "scope": "#/properties/artist_weighting"
                     },
                     {
                       "type": "Label",
-                      "text": "A weight of 0 excludes those songs from both scoring and coverage. Keep at least one weight positive."
+                      "text": "Every rated song counts the same. Example: one 5-star song and four 1-star songs give 2 stars.",
+                      "rule": {
+                        "effect": "SHOW",
+                        "condition": {
+                          "scope": "#/properties/artist_weighting",
+                          "schema": {
+                            "const": "simple"
+                          }
+                        }
+                      }
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": "Songs you love count more than songs you dislike. Example: one 5-star song and four 1-star songs give 3 stars.",
+                      "rule": {
+                        "effect": "SHOW",
+                        "condition": {
+                          "scope": "#/properties/artist_weighting",
+                          "schema": {
+                            "const": "favor_high"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "VerticalLayout",
+                      "rule": {
+                        "effect": "SHOW",
+                        "condition": {
+                          "scope": "#/properties/artist_weighting",
+                          "schema": {
+                            "const": "custom"
+                          }
+                        }
+                      },
+                      "elements": [
+                        {
+                          "type": "Label",
+                          "text": "Higher weights give that star level more influence. The defaults 1, 2, 3, 4, 5 are the same as Favour higher ratings: one 5-star song and four 1-star songs give 3 stars."
+                        },
+                        {
+                          "type": "Label",
+                          "text": " "
+                        },
+                        {
+                          "type": "Control",
+                          "scope": "#/properties/artist_one_star_weight"
+                        },
+                        {
+                          "type": "Control",
+                          "scope": "#/properties/artist_two_star_weight"
+                        },
+                        {
+                          "type": "Control",
+                          "scope": "#/properties/artist_three_star_weight"
+                        },
+                        {
+                          "type": "Control",
+                          "scope": "#/properties/artist_four_star_weight"
+                        },
+                        {
+                          "type": "Control",
+                          "scope": "#/properties/artist_five_star_weight"
+                        },
+                        {
+                          "type": "Label",
+                          "text": "A weight of 0 excludes those songs from both scoring and coverage. Keep at least one weight positive."
+                        }
+                      ]
+                    },
+                    {
+                      "type": "Label",
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -946,7 +1240,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -954,7 +1248,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Control",
@@ -966,7 +1260,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -974,7 +1268,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Control",
@@ -986,7 +1280,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -994,7 +1288,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -1021,7 +1315,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -1029,7 +1323,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -1037,7 +1331,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Control",
@@ -1049,7 +1343,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",
@@ -1057,7 +1351,7 @@
                     },
                     {
                       "type": "Label",
-                      "text": "\u00a0"
+                      "text": " "
                     },
                     {
                       "type": "Label",

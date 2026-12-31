@@ -64,13 +64,16 @@ def weights_for(kind, settings):
     return weights
 
 
-def calculate(histogram, kind, settings):
+def calculate(histogram, kind, settings, rules=1):
     weights = weights_for(kind, settings)
     total = sum(histogram)
     rated = total-histogram[0]
     excluded = sum(histogram[i] for i in range(1, 6) if weights[i-1] == 0)
     eligible, contributing = total-excluded, rated-excluded
-    required = max(settings[f"{kind}_minimum_rated_songs"],
+    minimum = settings[f"{kind}_minimum_rated_songs"]
+    if kind == "artist" and rules >= 2:  # Since v0.7.0, all songs suffice for artists with fewer.
+        minimum = min(minimum, max(1, eligible))
+    required = max(minimum,
         (eligible*settings[f"{kind}_minimum_rated_percent"]+99)//100)
     meets = eligible > 0 and contributing >= required
     score = sum(histogram[i]*i*weights[i-1] for i in range(1, 6))/sum(histogram[i]*weights[i-1] for i in range(1, 6)) if meets else None
@@ -89,7 +92,8 @@ def verify(events, explain_artist=None, user_filter=None):
     configs = [e for e in events if e.get("event") == "audit_config"]
     require(len(configs) == 1 and configs[0].get("sourceFormat") == "structured_song_ratings_v1",
         "Enable audit_logging=true, apply settings, then capture one fresh, complete run; detail_logging=info alone does not enable audits")
-    settings = configs[0]["settings"]
+    settings, rules = configs[0]["settings"], configs[0].get("calculationRules", 1)
+    require(rules in (1, 2), "Unsupported calculation rules; use the verifier of the plugin version that wrote this log")
     require(settings.get("audit_logging") is True, "Audit logging was disabled")
     for kind in ("album", "artist"):
         weights_for(kind, settings)
@@ -150,7 +154,7 @@ def verify(events, explain_artist=None, user_filter=None):
             quota_failures = 0
             for item in selected:
                 require(ACTIONS[item["action"]] != "failed", "Failed or blocked items cannot be independently verified")
-                result = calculate(sources[user, item["id"]], kind, settings)
+                result = calculate(sources[user, item["id"]], kind, settings, rules)
                 all_excluded = result["excludedSongs"] > 0 and result["contributingRatedSongs"] == 0
                 require((item["action"] == "skip_excluded") == all_excluded, f"{kind} {item['id']}: excluded-only outcome mismatch")
                 quota_failures += int(result["totalSongs"] > 0 and not result["meetsThreshold"] and not all_excluded)
@@ -187,7 +191,7 @@ def verify(events, explain_artist=None, user_filter=None):
         for item in selected:
             user = item["user"]
             histogram = artists[user, explain_artist]
-            result = calculate(histogram, "artist", settings)
+            result = calculate(histogram, "artist", settings, rules)
             report["artistExplanations"].append({"user": user, "id": explain_artist, "name": item["name"],
                 "attribution": settings["artist_attribution"], "histogram": histogram,
                 **{key: value for key, value in result.items() if key not in ("score", "rating")},
